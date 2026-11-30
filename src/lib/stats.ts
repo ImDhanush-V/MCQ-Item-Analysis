@@ -35,7 +35,8 @@ export interface ItemStat {
   deWhole: number
   deWholeR: number
   deWholeRating: Rating
-  /** NFDs based on High+Low optionPctHL — kept for the detailed report */
+  /** Number of students who gave any response (not blank) — denominator for difficulty P */
+  responded: number
   nfd: string[]
   de: number
   deR: number
@@ -141,7 +142,10 @@ export function analyse(ds: Dataset): Analysis {
     const letters = LETTERS.slice(0, nOpt).split('')
     const nWrong = nOpt - 1
     const correct = col.reduce((a, b) => a + b, 0)
-    const dif = (correct / n) * 100
+    const blank = ds.answers.filter((r) => r[j] === '').length
+    const invalid = ds.answers.filter((r) => r[j] === '?').length
+    const responded = n - blank   // students who gave any answer (blank = skipped entirely)
+    const dif = responded > 0 ? (correct / responded) * 100 : 0
     const highCorrect = high.reduce((a, i) => a + col[i], 0)
     const lowCorrect = low.reduce((a, i) => a + col[i], 0)
     const di = highCorrect / g - lowCorrect / g
@@ -164,7 +168,7 @@ export function analyse(ds: Dataset): Analysis {
     // Whole-group NFD/DE: based on all n students (used in main analysis view and decisions)
     const nfdWhole = letters.filter((L) => L !== ds.key[j] && optionPct[L] < NFD_CUTOFF_PCT)
     const deWhole = ((nWrong - nfdWhole.length) / nWrong) * 100
-    const difR = roundHalfUp(hlPercent, 1) // difficulty index P = (N(H) + N(L)) / (H + L) x 100, as on the slides
+    const difR = roundHalfUp(dif, 1)   // difficulty P = correct / responded × 100 (excludes blanks)
     const diR = roundHalfUp(di, 2)
     const difRating = rateDif(difR)
     const diRating = rateDi(diR)
@@ -173,8 +177,7 @@ export function analyse(ds: Dataset): Analysis {
     return {
       index: j, label: q.label, heading: q.heading, key: ds.key[j], correct, p: correct / n, variance: sampleVariance(col),
       dif, difR, highCorrect, lowCorrect, hlDenominator, hlPercent, hlPercentR: roundHalfUp(hlPercent, 1), di, diR, optionCounts, optionPct, optionCountsHL, optionPctHL,
-      blank: ds.answers.filter((r) => r[j] === '').length, invalid: ds.answers.filter((r) => r[j] === '?').length,
-      nOpt, nWrong,
+      blank, invalid, responded, nOpt, nWrong,
       nfdWhole, deWhole, deWholeR: roundHalfUp(deWhole, 1), deWholeRating,
       nfd, de, deR: roundHalfUp(de, 1), difRating, diRating, deRating,
       action: decideAction(diR, nfdWhole.length, difR),

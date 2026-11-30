@@ -112,11 +112,11 @@ export function Report({ a, hide }: { a: Analysis; hide: boolean }) {
         </Section>
 
         <Section id="r-dif" num="4" title="Difficulty index (P)">
-          <Formula>P = correct answers ÷ total students × 100</Formula>
-          <Note>Difficult: below 30%. Acceptable: 30% to 70% (50% to 60% is ideal). Easy: above 70%.</Note>
+          <Formula>P = correct answers ÷ respondents × 100</Formula>
+          <Note>Respondents = students who gave any answer (blank responses are excluded from the denominator). Difficult: below 30%. Acceptable: 30% to 70% (50% to 60% is ideal). Easy: above 70%.</Note>
           <Table>
-            <TableHeader><TableRow><TableHead>Question</TableHead><TableHead>Correct</TableHead><TableHead>Students</TableHead><TableHead>Working</TableHead><TableHead>P</TableHead><TableHead>Rating</TableHead></TableRow></TableHeader>
-            <TableBody>{a.items.map((i) => (<TableRow key={i.index}><TableCell className="font-semibold">{i.label}</TableCell><TableCell>{i.correct}</TableCell><TableCell>{a.n}</TableCell><TableCell><Mono>{i.correct} ÷ {a.n} × 100</Mono></TableCell><TableCell className="font-semibold">{fmt(i.difR, 1)}%</TableCell><TableCell><RatingBadge r={i.difRating} /></TableCell></TableRow>))}</TableBody>
+            <TableHeader><TableRow><TableHead>Question</TableHead><TableHead>Correct</TableHead><TableHead>Respondents</TableHead><TableHead>Blank</TableHead><TableHead>Working</TableHead><TableHead>P</TableHead><TableHead>Rating</TableHead></TableRow></TableHeader>
+            <TableBody>{a.items.map((i) => (<TableRow key={i.index}><TableCell className="font-semibold">{i.label}</TableCell><TableCell>{i.correct}</TableCell><TableCell>{i.responded}</TableCell><TableCell>{i.blank}</TableCell><TableCell><Mono>{i.correct} ÷ {i.responded} × 100</Mono></TableCell><TableCell className="font-semibold">{fmt(i.difR, 1)}%</TableCell><TableCell><RatingBadge r={i.difRating} /></TableCell></TableRow>))}</TableBody>
           </Table>
         </Section>
 
@@ -187,8 +187,8 @@ export function Report({ a, hide }: { a: Analysis; hide: boolean }) {
                 <AccordionTrigger><span className="flex flex-wrap items-center gap-3"><span>{i.label}</span><Badge variant={variantOf(i.action.level)}>{i.action.text}</Badge></span></AccordionTrigger>
                 <AccordionContent>
                   <Work>
-                    <b>Step 1. All students</b><br />Correct c = {i.correct} of n = {a.n} students; incorrect = {a.n - i.correct}<br />
-                    Difficulty P = ({i.correct} ÷ {a.n}) × 100 = <b>{fmt(i.dif, 2)}%</b> → {fmt(i.difR, 1)}% ({i.difRating.label})<br /><br />
+                    <b>Step 1. All students</b><br />Total n = {a.n} students; {i.blank} left this question blank (not counted in P); respondents = {i.responded}<br />
+                    Correct c = {i.correct}; Difficulty P = ({i.correct} ÷ {i.responded}) × 100 = <b>{fmt(i.dif, 2)}%</b> → {fmt(i.difR, 1)}% ({i.difRating.label})<br /><br />
                     <b>Step 2. Discrimination index</b><br />High group: {i.highCorrect} of {a.g} correct. Low group: {i.lowCorrect} of {a.g} correct<br />
                     ({i.highCorrect} ÷ {a.g}) − ({i.lowCorrect} ÷ {a.g}) = {f4(i.highCorrect / a.g)} − {f4(i.lowCorrect / a.g)} = <b>{f4(i.di)}</b> → {signed(i.diR)} ({i.diRating.label})<br /><br />
                     <b>Step 3. Options chosen (all students)</b><br />{Object.keys(i.optionCounts).map((l) => `${l}${l === i.key ? ' (key)' : ''}: ${i.optionCounts[l]} of ${a.n} = ${fmt(i.optionPct[l], 1)}%`).join('  |  ')}<br />

@@ -22,9 +22,9 @@ export function exportTables(a: Analysis, hideIds: boolean): SheetTable[] {
     {
       name: 'Items',
       rows: [
-        ['Item', 'Heading', 'Key', 'Correct', 'Students', 'Difficulty index P %', 'Difficulty rating', 'Discrimination', 'Discrimination rating',
+        ['Item', 'Heading', 'Key', 'Correct', 'Respondents (non-blank)', 'Blank', 'Difficulty index P %', 'Difficulty rating', 'Discrimination', 'Discrimination rating',
           'Non-functional distractors', 'Distractor efficiency %', 'Distractor rating', 'Recommended action', 'Rule applied'],
-        ...a.items.map((i) => [i.label, i.heading, i.key, i.correct, a.n, i.difR, i.difRating.label, i.diR, i.diRating.label,
+        ...a.items.map((i) => [i.label, i.heading, i.key, i.correct, i.responded, i.blank, i.difR, i.difRating.label, i.diR, i.diRating.label,
           i.nfdWhole.join(', ') || 'none', i.deWholeR, i.deWholeRating.label, i.action.text, i.action.rule]),
       ],
     },
