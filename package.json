@@ -9,7 +9,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --experimental-strip-types --test tests/core.test.ts"
+    "test": "node --experimental-strip-types --test tests/core.test.ts",
+    "test:ai": "node --experimental-strip-types --test tests/ai.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.1.0",
