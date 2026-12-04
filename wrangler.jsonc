@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "medqgen-ai",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-04",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/ai", "/api/ai/*", "/health"]
+  },
+  "vars": {
+    "ALLOWED_ORIGIN": "*",
+    "MODEL_PROVIDER": "gemini",
+    "MODEL_ID": "google/medgemma-27b-text-it"
+  }
+}

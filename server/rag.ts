@@ -1,5 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import textbookIndexData from '../backend/app/data/textbook_rag_index.json' with { type: 'json' }
 
 export interface RagPassage {
   chunk_index: number
@@ -21,33 +20,19 @@ const STOPWORDS = new Set([
   'describe', 'discuss', 'define', 'enumerate', 'explain', 'demonstrate', 'concept',
 ])
 
-let cachedIndex: IndexedData | null = null
-
-function loadTextbookIndex(): IndexedData | null {
-  if (cachedIndex) return cachedIndex
-  const p = resolve(process.cwd(), 'backend', 'app', 'data', 'textbook_rag_index.json')
-  if (!existsSync(p)) return null
-  try {
-    cachedIndex = JSON.parse(readFileSync(p, 'utf8')) as IndexedData
-    return cachedIndex
-  } catch {
-    return null
-  }
-}
+const INDEX = textbookIndexData as IndexedData
 
 function tokenize(text: string): string[] {
   return (text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []).filter((w) => !STOPWORDS.has(w))
 }
 
 export function getIndexedTextbookSummary() {
-  const idx = loadTextbookIndex()
-  return idx?.books ?? []
+  return INDEX?.books ?? []
 }
 
 /** Retrieve top-k Community Medicine textbook passages matching topic + competency. */
 export function retrieveTextbookPassages(topic: string, competencyDescription: string, topK = 4): RagPassage[] {
-  const idx = loadTextbookIndex()
-  if (!idx || !idx.chunks.length) return []
+  if (!INDEX || !INDEX.chunks.length) return []
 
   const topicTokens = new Set(tokenize(topic))
   const descTokens = new Set(tokenize(competencyDescription))
@@ -55,7 +40,7 @@ export function retrieveTextbookPassages(topic: string, competencyDescription: s
   if (queryTerms.size === 0) return []
 
   const scored: RagPassage[] = []
-  for (const ch of idx.chunks) {
+  for (const ch of INDEX.chunks) {
     const lower = ch.content.toLowerCase()
     const chLower = ch.chapter.toLowerCase()
     let hits = 0
@@ -64,7 +49,6 @@ export function retrieveTextbookPassages(topic: string, competencyDescription: s
       if (chLower.includes(term)) hits += 2.5
     }
     if (hits > 0) {
-      // Slight preference for substantive content chunks over brief captions
       const densityBonus = Math.min(1.5, ch.content.length / 800)
       scored.push({
         ...ch,
