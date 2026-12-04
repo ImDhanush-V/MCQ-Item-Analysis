@@ -7,22 +7,14 @@
   NODE_VERSION = "20"
 
 [functions]
-  node_bundler   = "esbuild"
-  included_files = ["backend/app/data/textbook_rag_index.json"]
+  node_bundler = "esbuild"
 
 [[headers]]
   for = "/assets/*"
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
 
-# Redirect /api/ai cleanly to Netlify Function alongside config.path = "/api/ai"
-[[redirects]]
-  from   = "/api/ai"
-  to     = "/.netlify/functions/ai"
-  status = 200
-  force  = true
-
-# SPA fallback – all unmatched page paths serve index.html so React handles routing
+# SPA fallback – Netlify Functions v2 routes (/api/ai) take priority automatically
 [[redirects]]
   from   = "/*"
   to     = "/index.html"

@@ -6,7 +6,7 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node scripts/build-netlify-fn.mjs",
     "preview": "vite preview",
     "start:api": "node --experimental-strip-types server/standalone.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",

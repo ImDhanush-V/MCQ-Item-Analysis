@@ -1,4 +1,4 @@
-import { handleAi } from '../../server/ai-core.ts'
+import { handleAi } from './ai-core.ts'
 
 export default async (req: Request): Promise<Response> => {
   return handleAi(req, {
