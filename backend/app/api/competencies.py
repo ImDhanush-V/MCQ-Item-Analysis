@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.core.cache import api_cache
 from app.database.session import get_db
 from app.models import AuditLog, Competency, CompetencyMapping, CompetencySource, Document, Subject, TopicCategory
 
@@ -13,11 +14,19 @@ router = APIRouter(prefix="/competencies", tags=["competencies"])
 
 @router.get("/topics")
 def list_topics(subject_code: str = "COMM", db: Session = Depends(get_db)):
+    cache_key = f"topics:{subject_code}"
+    cached = api_cache.get(cache_key)
+    if cached is not None:
+        return cached
     subj = db.query(Subject).filter(Subject.code == subject_code).first()
     if not subj:
         return {"topics": []}
     rows = db.query(TopicCategory).filter(TopicCategory.subject_id == subj.id).order_by(TopicCategory.display_order).all()
-    return {"topics": [{"id": t.id, "code": t.code, "name": t.name, "display_order": t.display_order} for t in rows]}
+    return api_cache.set(
+        cache_key,
+        {"topics": [{"id": t.id, "code": t.code, "name": t.name, "display_order": t.display_order} for t in rows]},
+        ttl_seconds=120.0,
+    )
 
 
 @router.get("")
@@ -26,8 +35,17 @@ def list_competencies(
     topic: str = "",
     status_filter: str = "",
     mcq_only: bool = False,
+    page: int = 1,
+    limit: int = 250,
     db: Session = Depends(get_db),
 ):
+    safe_page = max(1, page)
+    safe_limit = max(1, min(limit, 500))
+    cache_key = f"competencies:{subject_code}:{topic}:{status_filter}:{mcq_only}:{safe_page}:{safe_limit}"
+    cached = api_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
     subj = db.query(Subject).filter(Subject.code == subject_code).first()
     q = db.query(Competency).filter(Competency.is_active.is_(True))
     if subj:
@@ -38,8 +56,17 @@ def list_competencies(
         q = q.filter(Competency.verification_status == status_filter)
     if mcq_only:
         q = q.filter(Competency.mcq_assessable.is_(True))
-    rows = q.order_by(Competency.official_code).all()
-    return {
+    total = q.count()
+    rows = (
+        q.order_by(Competency.official_code)
+        .offset((safe_page - 1) * safe_limit)
+        .limit(safe_limit)
+        .all()
+    )
+    payload = {
+        "total": total,
+        "page": safe_page,
+        "limit": safe_limit,
         "competencies": [
             {
                 "id": c.id,
@@ -58,8 +85,9 @@ def list_competencies(
                 "associated_chapters": c.associated_chapters,
             }
             for c in rows
-        ]
+        ],
     }
+    return api_cache.set(cache_key, payload, ttl_seconds=120.0)
 
 
 class CompetencyCreate(BaseModel):
@@ -108,6 +136,8 @@ def create_competency(req: CompetencyCreate, db: Session = Depends(get_db)):
     db.add(c)
     db.commit()
     db.refresh(c)
+    api_cache.invalidate_prefix("competencies:")
+    api_cache.invalidate_prefix("analytics:")
     return {"id": c.id, "official_code": c.official_code, "mcq_assessable": c.mcq_assessable, "verification_status": c.verification_status}
 
 
@@ -119,6 +149,8 @@ def verify_competency(comp_id: int, db: Session = Depends(get_db)):
     c.verification_status = "VERIFIED"
     db.add(AuditLog(action="COMPETENCY_VERIFIED", entity_type="competency", entity_id=str(c.id)))
     db.commit()
+    api_cache.invalidate_prefix("competencies:")
+    api_cache.invalidate_prefix("analytics:")
     return {"id": c.id, "verification_status": c.verification_status}
 
 

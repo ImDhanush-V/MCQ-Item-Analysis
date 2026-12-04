@@ -1,14 +1,17 @@
 import { defineConfig, loadEnv, type Connect, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath, URL } from 'node:url'
+import { gzipSync } from 'node:zlib'
 import { handleAi } from './server/ai-core'
 
 function localAiMiddleware(env: Record<string, string>): Connect.NextHandleFunction {
   return async (req, res, next) => {
-    if (req.url && (req.url === '/api/ai' || req.url.startsWith('/api/ai?') || req.url.startsWith('/api/ai/'))) {
+    const rawUrl = req.url ?? ''
+    const urlPath = rawUrl.split('?')[0]
+    if (urlPath === '/api/ai' || urlPath.endsWith('/api/ai')) {
       try {
         const host = req.headers.host || 'localhost:5173'
-        const fullUrl = `http://${host}${req.url}`
+        const fullUrl = `http://${host}${rawUrl}`
         let body: string | undefined
         if (req.method === 'POST') {
           const chunks: Buffer[] = []
@@ -41,7 +44,16 @@ function localAiMiddleware(env: Record<string, string>): Connect.NextHandleFunct
         })
         res.statusCode = webRes.status
         webRes.headers.forEach((val, key) => res.setHeader(key, val))
-        res.end(await webRes.text())
+        const payloadText = await webRes.text()
+        const acceptsGzip = String(req.headers['accept-encoding'] ?? '').includes('gzip')
+        if (acceptsGzip && Buffer.byteLength(payloadText) >= 512) {
+          const zipped = gzipSync(Buffer.from(payloadText, 'utf8'))
+          res.setHeader('Content-Encoding', 'gzip')
+          res.setHeader('Vary', 'Accept-Encoding, Origin')
+          res.end(zipped)
+        } else {
+          res.end(payloadText)
+        }
         return
       } catch (err: any) {
         res.statusCode = 500
@@ -66,12 +78,30 @@ function localAiPlugin(env: Record<string, string>): Plugin {
   }
 }
 
-// base './' lets the built site work from any folder or sub-path (GitHub Pages, a school server, a CDN).
+// base './' (or VITE_CDN_URL when serving assets from a CDN) lets the built site run cleanly anywhere.
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   return {
-    base: './',
+    base: env.VITE_CDN_URL?.trim() || './',
     plugins: [react(), localAiPlugin(env)],
+    build: {
+      minify: 'esbuild',
+      cssMinify: true,
+      target: 'es2020',
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules')) {
+              if (id.includes('xlsx')) return 'xlsx-vendor'
+              if (id.includes('motion') || id.includes('framer-motion')) return 'motion-vendor'
+              if (id.includes('@radix-ui') || id.includes('lucide-react')) return 'ui-vendor'
+              if (id.includes('react')) return 'react-vendor'
+            }
+            if (id.includes('community_medicine_competencies.json')) return 'competency-data'
+          },
+        },
+      },
+    },
     server: {
       proxy: {
         '/api/v1': {

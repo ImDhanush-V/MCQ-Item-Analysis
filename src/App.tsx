@@ -1,14 +1,34 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ClickSpark } from '@/components/bits/ClickSpark'
 import { Breadcrumbs, Footer, Header, TopBar } from '@/components/site/Chrome'
-import { Hero } from '@/components/site/Hero'
-import { Prepare } from '@/components/site/Prepare'
-import { Workspace } from '@/components/site/Workspace'
-import { Results, ResultsSkeleton } from '@/components/site/Results'
 import { CompactToolBar, LandingTwoBoxes, type ActiveTool } from '@/components/site/ModuleSwitcher'
-import { SimpleCoupledGenerator } from '@/components/medqgen/SimpleCoupledGenerator'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useWorkspace } from '@/hooks/useWorkspace'
+
+const SimpleCoupledGenerator = lazy(() =>
+  import('@/components/medqgen/SimpleCoupledGenerator').then((m) => ({ default: m.SimpleCoupledGenerator })),
+)
+const Hero = lazy(() => import('@/components/site/Hero').then((m) => ({ default: m.Hero })))
+const Prepare = lazy(() => import('@/components/site/Prepare').then((m) => ({ default: m.Prepare })))
+const Workspace = lazy(() => import('@/components/site/Workspace').then((m) => ({ default: m.Workspace })))
+const Results = lazy(() => import('@/components/site/Results').then((m) => ({ default: m.Results })))
+const ResultsSkeleton = lazy(() => import('@/components/site/Results').then((m) => ({ default: m.ResultsSkeleton })))
+
+function ModuleSkeleton() {
+  return (
+    <div className="container py-12" aria-busy="true" aria-label="Loading module">
+      <div className="flex flex-col gap-5 rounded-3xl border bg-white p-8 shadow-sm">
+        <Skeleton className="h-8 w-64" />
+        <Skeleton className="h-4 w-96 max-w-full" />
+        <div className="grid gap-6 md:grid-cols-2">
+          <Skeleton className="h-72 rounded-2xl" />
+          <Skeleton className="h-72 rounded-2xl" />
+        </div>
+      </div>
+    </div>
+  )
+}
 
 export default function App() {
   const [activeTool, setActiveTool] = useState<ActiveTool | null>(null)
@@ -55,7 +75,9 @@ export default function App() {
               exit={{ opacity: 0, y: -12, scale: 0.985 }}
               transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
             >
-              <SimpleCoupledGenerator />
+              <Suspense fallback={<ModuleSkeleton />}>
+                <SimpleCoupledGenerator />
+              </Suspense>
             </motion.div>
           ) : (
             <motion.div
@@ -65,11 +87,13 @@ export default function App() {
               exit={{ opacity: 0, y: -12, scale: 0.985 }}
               transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
             >
-              <Hero />
-              <Prepare />
-              <Workspace ws={ws} />
-              {ws.phase === 'working' && ws.step >= 2 && <ResultsSkeleton />}
-              {ws.phase === 'done' && ws.analysis && <Results a={ws.analysis} hide={ws.hideIds} check={ws.check} />}
+              <Suspense fallback={<ModuleSkeleton />}>
+                <Hero />
+                <Prepare />
+                <Workspace ws={ws} />
+                {ws.phase === 'working' && ws.step >= 2 && <ResultsSkeleton />}
+                {ws.phase === 'done' && ws.analysis && <Results a={ws.analysis} hide={ws.hideIds} check={ws.check} />}
+              </Suspense>
             </motion.div>
           )}
         </AnimatePresence>

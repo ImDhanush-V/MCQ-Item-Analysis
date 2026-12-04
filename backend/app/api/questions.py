@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.cache import api_cache
 from app.database.session import get_db
 from app.models import AuditLog, FacultyReview, Question, QuestionOption, QuestionVersion, TrainingExample
 from app.services.export_service import serialize_question
@@ -12,26 +14,46 @@ router = APIRouter(prefix="/questions", tags=["questions"])
 
 
 @router.get("")
-def list_questions(status: str = "", competency_code: str = "", search: str = "", db: Session = Depends(get_db)):
-    q = (
-        db.query(Question)
-        .options(
+def list_questions(
+    status: str = "",
+    competency_code: str = "",
+    search: str = "",
+    page: int = 1,
+    limit: int = 25,
+    db: Session = Depends(get_db),
+):
+    safe_page = max(1, page)
+    safe_limit = max(1, min(limit, 100))
+
+    base_q = db.query(Question)
+    if status:
+        base_q = base_q.filter(Question.status == status)
+    if competency_code:
+        base_q = base_q.filter(Question.competency_code == competency_code)
+    if search.strip():
+        needle = f"%{search.strip()}%"
+        base_q = base_q.filter(
+            or_(
+                Question.question_stem.ilike(needle),
+                Question.competency_code.ilike(needle),
+                Question.topic.ilike(needle),
+            )
+        )
+
+    total = base_q.count()
+    rows = (
+        base_q.options(
             joinedload(Question.options),
             joinedload(Question.sources),
             joinedload(Question.validations),
             joinedload(Question.versions),
         )
         .order_by(Question.created_at.desc())
+        .offset((safe_page - 1) * safe_limit)
+        .limit(safe_limit)
+        .all()
     )
-    if status:
-        q = q.filter(Question.status == status)
-    if competency_code:
-        q = q.filter(Question.competency_code == competency_code)
-    rows = q.all()
-    if search.strip():
-        needle = search.strip().lower()
-        rows = [r for r in rows if needle in r.question_stem.lower() or needle in r.competency_code.lower() or needle in r.topic.lower()]
-    return {"questions": [serialize_question(r) for r in rows]}
+    return {"total": total, "page": safe_page, "limit": safe_limit, "questions": [serialize_question(r) for r in rows]}
 
 
 class QuestionEditRequest(BaseModel):
@@ -106,4 +128,5 @@ def review_question(question_id: int, req: ReviewDecisionRequest, db: Session = 
             ))
 
     db.commit()
+    api_cache.invalidate_prefix("analytics:")
     return {"id": q.id, "status": q.status}

@@ -108,6 +108,11 @@ async function postAi<T>(endpoint: string, task: 'revise' | 'generate_mcq', payl
     /* handled below */
   }
   if (!r.ok || !j?.data) {
+    if (r.status === 404 && !j?.error) {
+      throw new AiError(
+        'AI API endpoint (/api/ai) returned HTTP 404. Launch with `npm run dev` or `npm run preview`, or set VITE_AI_ENDPOINT.',
+      )
+    }
     throw new AiError(j?.error || `AI request failed (${r.status}).`)
   }
   return { data: j.data as T, model: typeof j.model === 'string' ? j.model : undefined }

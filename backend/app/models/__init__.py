@@ -8,6 +8,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     JSON,
     String,
@@ -82,6 +83,9 @@ class Textbook(Base):
 
 class Document(Base):
     __tablename__ = "documents"
+    __table_args__ = (
+        Index("ix_documents_subj_status_created", "subject_id", "source_status", "status", "created_at"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     organization_id: Mapped[int | None] = mapped_column(ForeignKey("organizations.id"))
     subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id"), nullable=False, index=True)
@@ -110,6 +114,10 @@ class Document(Base):
 
 class DocumentChunk(Base):
     __tablename__ = "document_chunks"
+    __table_args__ = (
+        Index("ix_chunks_doc_page", "document_id", "page_number"),
+        Index("ix_chunks_subj_topic", "subject_id", "topic"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     document_id: Mapped[int] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True)
     subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id"), nullable=False, index=True)
@@ -140,7 +148,10 @@ class CompetencySource(Base):
 
 class Competency(Base):
     __tablename__ = "competencies"
-    __table_args__ = (UniqueConstraint("subject_id", "official_code", name="uq_subject_comp_code"),)
+    __table_args__ = (
+        UniqueConstraint("subject_id", "official_code", name="uq_subject_comp_code"),
+        Index("ix_comp_subj_topic_active", "subject_id", "topic", "verification_status", "is_active"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id"), nullable=False, index=True)
@@ -244,6 +255,10 @@ class GenerationJob(Base):
 
 class Question(Base):
     __tablename__ = "questions"
+    __table_args__ = (
+        Index("ix_questions_subj_status_created", "subject_id", "status", "created_at"),
+        Index("ix_questions_provider_comp", "model_provider", "competency_code"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     job_id: Mapped[int | None] = mapped_column(ForeignKey("generation_jobs.id"))
     subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id"), nullable=False, index=True)
@@ -395,6 +410,7 @@ class QualityCriterion(Base):
 
 class QuestionIteration(Base):
     __tablename__ = "question_iterations"
+    __table_args__ = (Index("ix_qiter_question_num", "question_id", "iteration_number"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     question_id: Mapped[int] = mapped_column(ForeignKey("questions.id", ondelete="CASCADE"), nullable=False, index=True)
     iteration_number: Mapped[int] = mapped_column(Integer, nullable=False)

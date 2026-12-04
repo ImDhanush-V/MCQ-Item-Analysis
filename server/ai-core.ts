@@ -565,7 +565,7 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
         peerModelId: env.COUNCIL_MODEL_ID?.trim() || null,
       },
       textbooks: getIndexedTextbookSummary(),
-    }, 200, cors)
+    }, 200, { ...cors, 'cache-control': 'private, max-age=30' })
   }
   if (req.method !== 'POST') return json({ error: 'Use POST.' }, 405, cors)
 

@@ -3,8 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.core.cache import api_cache
 from app.core.config import get_settings
 from app.core.security import require_role
 from app.database.session import get_db
@@ -19,15 +21,39 @@ ALLOWED_EXTS = {".pdf", ".docx", ".txt", ".md"}
 
 @router.get("")
 def list_documents(subject_code: str = "COMM", db: Session = Depends(get_db)):
+    cache_key = f"documents:{subject_code}"
+    cached = api_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
     subj = db.query(Subject).filter(Subject.code == subject_code).first()
     q = db.query(Document)
     if subj:
         q = q.filter(Document.subject_id == subj.id)
     docs = q.order_by(Document.created_at.desc()).all()
+
+    doc_ids = [d.id for d in docs]
+    tb_ids = list({d.textbook_id for d in docs if d.textbook_id})
+
+    textbook_map = (
+        {t.id: t for t in db.query(Textbook).filter(Textbook.id.in_(tb_ids)).all()}
+        if tb_ids
+        else {}
+    )
+    chunk_count_map = (
+        dict(
+            db.query(DocumentChunk.document_id, func.count(DocumentChunk.id))
+            .filter(DocumentChunk.document_id.in_(doc_ids))
+            .group_by(DocumentChunk.document_id)
+            .all()
+        )
+        if doc_ids
+        else {}
+    )
+
     out = []
     for d in docs:
-        tb = db.get(Textbook, d.textbook_id) if d.textbook_id else None
-        chunk_count = db.query(DocumentChunk).filter(DocumentChunk.document_id == d.id).count()
+        tb = textbook_map.get(d.textbook_id) if d.textbook_id else None
         out.append({
             "id": d.id,
             "filename": d.filename,
@@ -48,11 +74,11 @@ def list_documents(subject_code: str = "COMM", db: Session = Depends(get_db)):
             "page_count": d.page_count,
             "ocr_required": d.ocr_required,
             "status": d.status,
-            "chunk_count": chunk_count,
+            "chunk_count": int(chunk_count_map.get(d.id, 0)),
             "processing_report": d.processing_report,
             "created_at": d.created_at.isoformat() if d.created_at else None,
         })
-    return {"documents": out}
+    return api_cache.set(cache_key, {"documents": out}, ttl_seconds=30.0)
 
 
 @router.post("/upload")

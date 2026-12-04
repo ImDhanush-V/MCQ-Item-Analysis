@@ -29,8 +29,15 @@ function Meter({ value, level }: { value: number; level: Level }) {
 const th = 'px-4 py-4 text-left align-bottom text-[12.5px] font-bold uppercase leading-snug tracking-wider text-muted-foreground'
 const td = 'px-4 py-5 align-top'
 
+const PAGE_SIZE = 20
+
 export function QuestionsTable({ a }: { a: Analysis }) {
   const [open, setOpen] = useState<number | null>(null)
+  const [page, setPage] = useState(0)
+  const totalPages = Math.max(1, Math.ceil(a.items.length / PAGE_SIZE))
+  const safePage = Math.min(page, totalPages - 1)
+  const visibleItems = a.items.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE)
+
   return (
     <div className="overflow-x-auto rounded-2xl border bg-card shadow-sm">
       <table className="w-full min-w-[980px] border-collapse text-[15px]">
@@ -41,7 +48,7 @@ export function QuestionsTable({ a }: { a: Analysis }) {
           </tr>
         </thead>
         <tbody>
-          {a.items.map((i, n) => {
+          {visibleItems.map((i, n) => {
             const isOpen = open === i.index
             const text = a.dataset.optionText?.[i.index]
             return (
@@ -101,6 +108,32 @@ export function QuestionsTable({ a }: { a: Analysis }) {
           })}
         </tbody>
       </table>
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between border-t bg-muted/30 px-4 py-3 text-xs text-muted-foreground">
+          <span>
+            Showing {safePage * PAGE_SIZE + 1}–{Math.min((safePage + 1) * PAGE_SIZE, a.items.length)} of {a.items.length} questions
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={safePage === 0}
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              className="rounded-md border bg-background px-2.5 py-1 font-medium text-foreground disabled:opacity-45"
+            >
+              Previous
+            </button>
+            <span>Page {safePage + 1} / {totalPages}</span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages - 1}
+              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+              className="rounded-md border bg-background px-2.5 py-1 font-medium text-foreground disabled:opacity-45"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

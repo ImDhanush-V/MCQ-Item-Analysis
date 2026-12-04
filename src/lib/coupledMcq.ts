@@ -83,6 +83,9 @@ export interface CoupledMcqOutput {
   }
 }
 
+const COUPLED_RESPONSE_CACHE = new Map<string, { data: CoupledMcqOutput; model?: string; ts: number }>()
+const CACHE_TTL_MS = 5 * 60_000
+
 export async function generateCoupledCommunityMedicineMcqs(params: {
   topic: string
   competencyCode: string
@@ -91,6 +94,12 @@ export async function generateCoupledCommunityMedicineMcqs(params: {
   level: string
   count: number
 }): Promise<{ data: CoupledMcqOutput; model?: string }> {
+  const cacheKey = JSON.stringify([params.topic, params.competencyCode, params.count])
+  const cached = COUPLED_RESPONSE_CACHE.get(cacheKey)
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+    return { data: cached.data, model: cached.model }
+  }
+
   let r: Response
   try {
     r = await fetch(site.aiEndpoint, {
@@ -103,7 +112,7 @@ export async function generateCoupledCommunityMedicineMcqs(params: {
     if (err instanceof Error && err.name === 'TimeoutError') {
       throw new AiError('Generation took longer than expected. Please try again or pick 1–2 questions.')
     }
-    throw new AiError('Could not reach /api/ai. Make sure npm run dev is running.')
+    throw new AiError('Could not reach /api/ai. Make sure npm run dev (or npm run preview) is running.')
   }
   let j: any = null
   try {
@@ -112,9 +121,16 @@ export async function generateCoupledCommunityMedicineMcqs(params: {
     /* handled below */
   }
   if (!r.ok || !j?.data) {
+    if (r.status === 404 && !j?.error) {
+      throw new AiError(
+        'AI API endpoint (/api/ai) returned HTTP 404. Launch via `npm run dev` or `npm run preview` (not an unconfigured static file server), or configure VITE_AI_ENDPOINT.',
+      )
+    }
     throw new AiError(j?.error || `Generation failed (HTTP ${r.status}).`)
   }
-  return { data: j.data as CoupledMcqOutput, model: typeof j.model === 'string' ? j.model : undefined }
+  const result = { data: j.data as CoupledMcqOutput, model: typeof j.model === 'string' ? j.model : undefined }
+  COUPLED_RESPONSE_CACHE.set(cacheKey, { ...result, ts: Date.now() })
+  return result
 }
 
 /** Formats output strictly following docs/Output template for MCQs'.pdf */

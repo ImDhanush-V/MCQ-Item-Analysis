@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -66,23 +67,43 @@ export function ItemAnalysisView({ a }: { a: Analysis }) {
   )
 }
 
+const STUDENT_PAGE_SIZE = 25
+
 export function StudentsView({ a, hide }: { a: Analysis; hide: boolean }) {
-  const rows = [...a.students].sort((x, y) => a.order.indexOf(x.index) - a.order.indexOf(y.index))
+  const [page, setPage] = useState(0)
+  const rows = useMemo(
+    () => [...a.students].sort((x, y) => a.order.indexOf(x.index) - a.order.indexOf(y.index)),
+    [a],
+  )
+  const totalPages = Math.max(1, Math.ceil(rows.length / STUDENT_PAGE_SIZE))
+  const safePage = Math.min(page, totalPages - 1)
+  const visibleRows = rows.slice(safePage * STUDENT_PAGE_SIZE, (safePage + 1) * STUDENT_PAGE_SIZE)
+
   return (
     <div className="flex flex-col gap-4">
       <Card><CardHeader><CardTitle>Score distribution</CardTitle></CardHeader><CardContent><Histogram a={a} /></CardContent></Card>
       <p className="text-sm text-muted-foreground">Students ranked by total score. Equal scores share a rank and keep the order of your file.</p>
-      <div className="max-h-[560px] overflow-auto rounded-lg">
+      <div className="max-h-[560px] overflow-auto rounded-lg border">
         <Table>
           <TableHeader><TableRow><TableHead>Rank</TableHead><TableHead>Student</TableHead><TableHead>Score</TableHead><TableHead>Percent</TableHead></TableRow></TableHeader>
           <TableBody>
-            {rows.map((s) => (
+            {visibleRows.map((s) => (
               <TableRow key={s.index}>
                 <TableCell>{s.rank}</TableCell><TableCell className="font-medium">{displayId(a, s.index, hide)}</TableCell><TableCell>{s.total} / {a.k}</TableCell><TableCell>{fmt(s.percent, 1)}%</TableCell>
               </TableRow>
             ))}
           </TableBody>
         </Table>
+        {totalPages > 1 && (
+          <div className="flex items-center justify-between border-t bg-muted/30 px-4 py-2.5 text-xs text-muted-foreground">
+            <span>Showing {safePage * STUDENT_PAGE_SIZE + 1}–{Math.min((safePage + 1) * STUDENT_PAGE_SIZE, rows.length)} of {rows.length} students</span>
+            <div className="flex items-center gap-2">
+              <button type="button" disabled={safePage === 0} onClick={() => setPage((p) => Math.max(0, p - 1))} className="rounded border bg-background px-2.5 py-1 font-medium text-foreground disabled:opacity-45">Previous</button>
+              <span>Page {safePage + 1} / {totalPages}</span>
+              <button type="button" disabled={safePage >= totalPages - 1} onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))} className="rounded border bg-background px-2.5 py-1 font-medium text-foreground disabled:opacity-45">Next</button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )

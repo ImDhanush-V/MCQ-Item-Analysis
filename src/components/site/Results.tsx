@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { lazy, Suspense, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Check, ChevronDown, Download, FileText, Printer, XCircle } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -9,15 +9,18 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { CountUp } from '@/components/bits/CountUp'
 import { Reveal } from '@/components/bits/Reveal'
 import { QuestionsTable } from './QuestionsTable'
-import { ItemAnalysisView, StudentsView, DistractorsView, RatingBadge } from './Views'
-import { Report } from './Report'
-import { DataNotes } from './DataNotes'
+import { RatingBadge } from './Views'
 import { exportTables } from '@/lib/tables'
-import { downloadXlsx } from '@/lib/export'
 import { fmt } from '@/lib/format'
 import { plainSummary } from '@/lib/summary'
 import type { Analysis } from '@/lib/stats'
 import type { CheckResult } from '@/lib/types'
+
+const ItemAnalysisView = lazy(() => import('./Views').then((m) => ({ default: m.ItemAnalysisView })))
+const StudentsView = lazy(() => import('./Views').then((m) => ({ default: m.StudentsView })))
+const DistractorsView = lazy(() => import('./Views').then((m) => ({ default: m.DistractorsView })))
+const Report = lazy(() => import('./Report').then((m) => ({ default: m.Report })))
+const DataNotes = lazy(() => import('./DataNotes').then((m) => ({ default: m.DataNotes })))
 
 type DlState = 'idle' | 'loading' | 'done' | 'failed'
 
@@ -52,7 +55,13 @@ export function Results({ a, hide, check }: { a: Analysis; hide: boolean; check:
   a.items.forEach((i) => counts[i.action.level]++)
   const download = async () => {
     setDl('loading')
-    try { await downloadXlsx('MCQ_Item_Analysis.xlsx', exportTables(a, hide)); setDl('done') } catch { setDl('failed') }
+    try {
+      const { downloadXlsx } = await import('@/lib/export')
+      await downloadXlsx('MCQ_Item_Analysis.xlsx', exportTables(a, hide))
+      setDl('done')
+    } catch {
+      setDl('failed')
+    }
     setTimeout(() => setDl('idle'), 2800)
   }
   const notes = (check?.issues.filter((i) => i.severity === 'warning').length ?? 0) + a.warnings.length
@@ -117,11 +126,13 @@ export function Results({ a, hide, check }: { a: Analysis; hide: boolean; check:
                     <TabsTrigger value="distractors">Distractors</TabsTrigger>
                     <TabsTrigger value="notes">Data notes{notes ? ` (${notes})` : ''}</TabsTrigger>
                   </TabsList>
-                  <TabsContent value="working"><Report a={a} hide={hide} /></TabsContent>
-                  <TabsContent value="items"><ItemAnalysisView a={a} /></TabsContent>
-                  <TabsContent value="students"><StudentsView a={a} hide={hide} /></TabsContent>
-                  <TabsContent value="distractors"><DistractorsView a={a} /></TabsContent>
-                  <TabsContent value="notes"><DataNotes a={a} check={check} /></TabsContent>
+                  <Suspense fallback={<div className="py-8"><Skeleton className="h-48 w-full rounded-xl" /></div>}>
+                    <TabsContent value="working"><Report a={a} hide={hide} /></TabsContent>
+                    <TabsContent value="items"><ItemAnalysisView a={a} /></TabsContent>
+                    <TabsContent value="students"><StudentsView a={a} hide={hide} /></TabsContent>
+                    <TabsContent value="distractors"><DistractorsView a={a} /></TabsContent>
+                    <TabsContent value="notes"><DataNotes a={a} check={check} /></TabsContent>
+                  </Suspense>
                 </Tabs>
               </div>
             </motion.div>

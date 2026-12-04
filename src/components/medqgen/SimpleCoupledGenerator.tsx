@@ -28,7 +28,6 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { DnaHelixLoader } from '@/components/medqgen/DnaHelixLoader'
 import { SilkySelect, type SilkyOption } from '@/components/medqgen/SilkySelect'
-import { downloadXlsx } from '@/lib/export'
 import {
   coupledOutputToExcelSheets,
   formatCoupledOutputTemplate,
@@ -183,6 +182,7 @@ export function SimpleCoupledGenerator() {
 
   const exportExcel = async () => {
     if (run.kind !== 'done') return
+    const { downloadXlsx } = await import('@/lib/export')
     await downloadXlsx(
       `Coupled_MCQs_${selectedComp?.code ?? 'CM'}.xlsx`,
       coupledOutputToExcelSheets(run.output),

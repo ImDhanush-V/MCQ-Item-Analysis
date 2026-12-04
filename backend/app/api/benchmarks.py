@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.security import require_role
@@ -21,17 +22,39 @@ router = APIRouter(prefix="/benchmarks", tags=["benchmarks"])
 @router.get("")
 def list_benchmarks(db: Session = Depends(get_db)):
     datasets = db.query(BenchmarkDataset).order_by(BenchmarkDataset.id.desc()).all()
+    ds_ids = [ds.id for ds in datasets]
+    item_counts = (
+        dict(
+            db.query(BenchmarkItem.dataset_id, func.count(BenchmarkItem.id))
+            .filter(BenchmarkItem.dataset_id.in_(ds_ids))
+            .group_by(BenchmarkItem.dataset_id)
+            .all()
+        )
+        if ds_ids
+        else {}
+    )
+    all_runs = (
+        db.query(BenchmarkRun)
+        .filter(BenchmarkRun.dataset_id.in_(ds_ids))
+        .order_by(BenchmarkRun.id.desc())
+        .all()
+        if ds_ids
+        else []
+    )
+    runs_by_ds: dict[int, list[BenchmarkRun]] = {}
+    for r in all_runs:
+        runs_by_ds.setdefault(r.dataset_id, []).append(r)
+
     out = []
     for ds in datasets:
-        item_count = db.query(BenchmarkItem).filter(BenchmarkItem.dataset_id == ds.id).count()
-        runs = db.query(BenchmarkRun).filter(BenchmarkRun.dataset_id == ds.id).order_by(BenchmarkRun.id.desc()).all()
+        runs = runs_by_ds.get(ds.id, [])
         out.append({
             "id": ds.id,
             "name": ds.name,
             "description": ds.description,
             "subject_code": ds.subject_code,
             "is_locked": ds.is_locked,
-            "item_count": item_count,
+            "item_count": int(item_counts.get(ds.id, 0)),
             "runs": [
                 {
                     "id": r.id,
@@ -106,10 +129,14 @@ def evaluate_model_on_benchmark(
     else:
         approved = sum(1 for q in qs if q.status == "FACULTY_APPROVED")
         passed_det = sum(1 for q in qs if q.validation_status == "PASSED_AUTOMATED_CHECKS")
-        iter_counts = [
-            db.query(QuestionIteration).filter(QuestionIteration.question_id == q.id).count()
-            for q in qs
-        ]
+        q_ids = [q.id for q in qs]
+        iter_count_map = dict(
+            db.query(QuestionIteration.question_id, func.count(QuestionIteration.id))
+            .filter(QuestionIteration.question_id.in_(q_ids))
+            .group_by(QuestionIteration.question_id)
+            .all()
+        )
+        iter_counts = [int(iter_count_map.get(qid, 0)) for qid in q_ids]
         avg_iter = round(sum(iter_counts) / len(iter_counts), 2) if iter_counts else 0.0
         metrics = {
             "evaluated_questions": len(qs),

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Check, ChevronDown, Search, X } from 'lucide-react'
+import { useDebouncedValue } from '@/lib/debounce'
 import { cn } from '@/lib/utils'
 
 export interface SilkyOption {
@@ -10,7 +11,7 @@ export interface SilkyOption {
   meta?: string
 }
 
-export function SilkySelect({
+export const SilkySelect = memo(function SilkySelect({
   id,
   label,
   value,
@@ -27,6 +28,7 @@ export function SilkySelect({
 }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const debouncedQuery = useDebouncedValue(query, 150)
   const rootRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
 
@@ -36,7 +38,7 @@ export function SilkySelect({
   )
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    const q = debouncedQuery.trim().toLowerCase()
     if (!q) return options
     return options.filter(
       (o) =>
@@ -44,7 +46,7 @@ export function SilkySelect({
         (o.badge && o.badge.toLowerCase().includes(q)) ||
         (o.meta && o.meta.toLowerCase().includes(q)),
     )
-  }, [options, query])
+  }, [options, debouncedQuery])
 
   useEffect(() => {
     if (!open) {
@@ -209,4 +211,4 @@ export function SilkySelect({
       </AnimatePresence>
     </div>
   )
-}
+})
