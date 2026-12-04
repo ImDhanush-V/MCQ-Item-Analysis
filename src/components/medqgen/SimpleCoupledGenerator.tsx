@@ -27,7 +27,6 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { DnaHelixLoader } from '@/components/medqgen/DnaHelixLoader'
-import { LiveConnectionBar } from '@/components/medqgen/LiveConnectionBar'
 import { SilkySelect, type SilkyOption } from '@/components/medqgen/SilkySelect'
 import {
   coupledOutputToExcelSheets,
@@ -236,7 +235,6 @@ export function SimpleCoupledGenerator() {
               <div className="h-1.5 w-full rounded-t-3xl bg-gradient-to-r from-primary via-teal-600 to-emerald-500" />
               <CardContent className="p-6">
                 <form onSubmit={handleGenerate} className="flex flex-col gap-5">
-                  <LiveConnectionBar />
                   <SilkySelect
                     id="simple-topic"
                     label="1. Community Medicine Topic"

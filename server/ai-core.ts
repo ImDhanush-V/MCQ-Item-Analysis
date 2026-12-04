@@ -596,7 +596,7 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
   if (!activeCfg.apiKey && task !== 'coupled_cm_mcq') {
     const varName = task === 'revise' ? 'ITEM_ANALYSIS_AI_API_KEY (or AI_API_KEY)' : 'MCQ_AI_API_KEY'
     return json({
-      error: `${varName} is missing in your local .env file. Add it to .env and restart the dev server.`,
+      error: `${varName} is not configured. Add it to your host Environment Variables (Netlify Site Settings) or local .env file.`,
     }, 503, cors)
   }
 

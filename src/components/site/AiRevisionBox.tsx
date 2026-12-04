@@ -4,7 +4,6 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { LiveConnectionBar } from '@/components/medqgen/LiveConnectionBar'
 import { site } from '@/config'
 import {
   extractItemComponent,
@@ -113,13 +112,11 @@ export function AiRevisionBox({ a, item }: { a: Analysis; item: ItemStat }) {
         </div>
       </div>
 
-      <LiveConnectionBar onChanged={() => void refresh()} />
-
       {status && !itemAiConfigured && (
         <Alert variant="warning">
-          <AlertTitle>Item Analysis AI key not set</AlertTitle>
+          <AlertTitle>Item Analysis AI key not configured</AlertTitle>
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-            <span>Add <code className="rounded bg-muted px-1 py-0.5 text-xs">ITEM_ANALYSIS_AI_API_KEY=...</code> to <code className="rounded bg-muted px-1 py-0.5 text-xs">.env</code> locally (or configure Live AI above on static hosting).</span>
+            <span>Set <code className="rounded bg-muted px-1 py-0.5 text-xs">ITEM_ANALYSIS_AI_API_KEY</code> in Netlify Environment Variables (or local <code className="rounded bg-muted px-1 py-0.5 text-xs">.env</code>).</span>
             <Button type="button" size="sm" variant="outline" onClick={refresh}>
               <RefreshCw className="size-3.5" aria-hidden="true" />
               Re-check
