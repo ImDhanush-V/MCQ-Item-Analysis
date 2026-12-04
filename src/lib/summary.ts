@@ -1,6 +1,6 @@
 // Plain-language summary written by fixed rules (no AI).
-import { fmt } from './format'
-import type { Analysis } from './stats'
+import { fmt } from './format.ts'
+import type { Analysis } from './stats.ts'
 
 export function plainSummary(a: Analysis): string {
   const good = a.items.filter((i) => i.action.level === 'good')

@@ -1,0 +1,15 @@
+Chapter 1: Epidemiological Study Designs — Cohort & Case-Control Measures
+
+In a cohort study, incidence among the exposed divided by incidence among the unexposed yields Relative Risk (RR), and Attributable Risk percent quantifies the proportion of disease among the exposed preventable if the exposure is removed. In a case-control study, because population-at-risk incidence cannot be directly computed, Odds Ratio (OR = ad/bc) estimates strength of association.
+
+Chapter 2: Screening and Diagnostic Tests — 2x2 Validity & Predictive Values
+
+Sensitivity = TP / (TP + FN) measures the ability of a screening test to correctly identify true diseased individuals, whereas Specificity = TN / (FP + TN) measures correct identification of non-diseased individuals. Positive Predictive Value (PPV = TP / (TP + FP)) varies directly with disease prevalence in the screened population.
+
+Chapter 3: Biostatistics & Demography Indicators
+
+Standard Error of the mean equals SD / sqrt(n), and the 95% confidence interval is Mean +/- 1.96 * SE. Infant Mortality Rate (IMR) is expressed per 1,000 live births in a calendar year, while Maternal Mortality Ratio (MMR) is expressed per 100,000 live births.
+
+Chapter 4: National Health Programmes (Indian MoHFW Guidelines)
+
+Under the National Tuberculosis Elimination Programme (NTEP), CBNAAT/Truenat molecular diagnostics and daily weight-band FDC regimens form the core strategy for presumptive TB diagnosis and universal drug-susceptibility testing. Under the Universal Immunization Programme (UIP), BCG, Hepatitis B birth dose, OPV-0, Pentavalent, Rotavirus, fIPV, PCV, and MR vaccines follow the national cold-chain schedule.

@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { ChevronDown } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { RatingBadge, variantOf } from './Views'
+import { AiRevisionBox } from './AiRevisionBox'
 import { explainItem } from '@/lib/explain'
 import { fmt, signed } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -59,6 +60,15 @@ export function QuestionsTable({ a }: { a: Analysis }) {
                   <td className={td}>
                     <Badge variant={variantOf(i.action.level)} withIcon className="whitespace-normal rounded-full px-3 py-1 text-sm">{i.action.text}</Badge>
                     <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{explainItem(i, text)}</p>
+                    {(i.action.level === 'warn' || i.action.level === 'bad') && (
+                      <button
+                        type="button"
+                        onClick={() => setOpen(isOpen ? null : i.index)}
+                        className="mt-2 inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-primary underline-offset-4 hover:underline"
+                      >
+                        {isOpen ? 'Hide AI suggestion' : 'Suggest new question →'}
+                      </button>
+                    )}
                   </td>
                 </motion.tr>
                 <AnimatePresence initial={false}>
@@ -77,8 +87,9 @@ export function QuestionsTable({ a }: { a: Analysis }) {
                                     </li>
                                   ))}
                                 </ul></div>
-                              <p className="text-sm text-muted-foreground">{i.correct} of {a.n} students answered correctly ({fmt(i.dif, 1)}%). Non-functional: options chosen by fewer than 5% of all students.</p>
+                              <p className="text-sm text-muted-foreground">{i.correct} of {i.responded} respondents answered correctly ({fmt(i.dif, 1)}%{i.blank > 0 ? `, ${i.blank} blank` : ''}). Non-functional: options chosen by fewer than 5% of all students.</p>
                             </div>
+                            <AiRevisionBox a={a} item={i} />
                           </div>
                         </motion.div>
                       </td>

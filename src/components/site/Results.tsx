@@ -82,7 +82,7 @@ export function Results({ a, hide, check }: { a: Analysis; hide: boolean; check:
         </div>
 
         <Reveal className="flex flex-col gap-4">
-          <p className="text-sm text-muted-foreground">Select a question number to see how all students answered each option. NFDs and distractor efficiency are based on the whole group. For the High/Low breakdown, see the detailed report below. Green is ideal, amber acceptable, red needs attention.</p>
+          <p className="text-sm text-muted-foreground">Select a question number to inspect option percentages. Questions flagged for revision or poor performance include an AI "Suggest new question" action. NFDs and distractor efficiency are based on the whole group.</p>
           <QuestionsTable a={a} />
         </Reveal>
 

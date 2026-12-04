@@ -1,0 +1,18 @@
+fastapi==0.139.2
+uvicorn[standard]==0.51.0
+sqlalchemy==2.0.52
+alembic==1.19.1
+pydantic==2.13.4
+pydantic-settings==2.15.0
+python-multipart==0.0.32
+python-dotenv==1.2.2
+pymupdf==1.28.2
+python-docx==1.2.0
+openpyxl==3.1.5
+httpx==0.28.1
+scikit-learn==1.9.0
+numpy==2.4.6
+pytest==9.1.1
+# Optional PostgreSQL driver for Docker/server deployment:
+# psycopg[binary]>=3.2.0
+# pgvector>=0.3.6

@@ -1,0 +1,50 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-medqgen}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-medqgen}
+      POSTGRES_DB: ${POSTGRES_DB:-medqgen}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/database/postgres_pgvector.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medqgen"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.backend
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://medqgen:medqgen@postgres:5432/medqgen
+    ports:
+      - "8001:8001"
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Optional self-hosted MedGemma 27B vLLM service on Linux GPU node:
+  # model-serving:
+  #   image: vllm/vllm-openai:latest
+  #   command: ["--model", "google/medgemma-27b-text-it", "--port", "8000"]
+  #   environment:
+  #     HF_TOKEN: ${HF_TOKEN}
+  #   deploy:
+  #     resources:
+  #       reservations:
+  #         devices:
+  #           - driver: nvidia
+  #             count: 1
+  #             capabilities: [gpu]
+
+volumes:
+  pgdata:
