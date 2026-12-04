@@ -16,7 +16,11 @@ jobs:
       - run: npm ci || npm install
       - run: npm run typecheck
       - run: npm run test:ai
-      - run: npm run build
+      - name: Build production bundle
+        env:
+          VITE_AI_ENDPOINT: ${{ vars.VITE_AI_ENDPOINT || secrets.VITE_AI_ENDPOINT || '' }}
+          VITE_CDN_URL: ${{ vars.VITE_CDN_URL || '' }}
+        run: npm run build
       - uses: actions/upload-pages-artifact@v3
         with: { path: dist }
   deploy:

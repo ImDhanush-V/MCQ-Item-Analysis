@@ -1,5 +1,11 @@
 import { site } from '../config.ts'
 import { AiError } from './ai.ts'
+import {
+  getEffectiveAiEndpoint,
+  getSessionGeminiKey,
+  runBrowserCoupledMcq,
+  shouldAvoidRelativeProbe,
+} from './liveConnection.ts'
 
 export interface CmTopic {
   code: string
@@ -94,15 +100,28 @@ export async function generateCoupledCommunityMedicineMcqs(params: {
   level: string
   count: number
 }): Promise<{ data: CoupledMcqOutput; model?: string }> {
-  const cacheKey = JSON.stringify([params.topic, params.competencyCode, params.count])
+  const effectiveEndpoint = getEffectiveAiEndpoint() || site.aiEndpoint
+  const sessionKey = getSessionGeminiKey()
+  const cacheKey = JSON.stringify([effectiveEndpoint, Boolean(sessionKey), params.topic, params.competencyCode, params.count])
   const cached = COUPLED_RESPONSE_CACHE.get(cacheKey)
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
     return { data: cached.data, model: cached.model }
   }
 
+  if (shouldAvoidRelativeProbe(effectiveEndpoint)) {
+    if (!sessionKey) {
+      throw new AiError(
+        'This live site is hosted on static GitHub Pages without a connected AI backend URL yet. Use the "Connect Live AI" box on the left to enter a session Gemini API key or your deployed backend URL.',
+      )
+    }
+    const browserRes = await runBrowserCoupledMcq(sessionKey, params)
+    COUPLED_RESPONSE_CACHE.set(cacheKey, { ...browserRes, ts: Date.now() })
+    return browserRes
+  }
+
   let r: Response
   try {
-    r = await fetch(site.aiEndpoint, {
+    r = await fetch(effectiveEndpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ task: 'coupled_cm_mcq', payload: params }),

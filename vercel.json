@@ -1,0 +1,8 @@
+{
+  "functions": {
+    "api/ai.ts": {
+      "maxDuration": 60,
+      "includeFiles": "backend/app/data/textbook_rag_index.json"
+    }
+  }
+}

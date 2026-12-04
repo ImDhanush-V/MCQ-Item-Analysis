@@ -1,6 +1,12 @@
 import type { Analysis, ItemStat } from './stats.ts'
 import type { Level } from './types.ts'
 import { fmt, roundHalfUp, signed } from './format.ts'
+import {
+  getEffectiveAiEndpoint,
+  getSessionGeminiKey,
+  runBrowserItemRevise,
+  shouldAvoidRelativeProbe,
+} from './liveConnection.ts'
 export { plainSummary } from './summary.ts'
 
 export class AiError extends Error {}
@@ -71,8 +77,28 @@ export interface McqGenerationResult {
 }
 
 export async function fetchAiStatus(endpoint: string): Promise<AiStatus> {
+  const effective = getEffectiveAiEndpoint() || endpoint
+  if (shouldAvoidRelativeProbe(effective)) {
+    const hasSessionKey = Boolean(getSessionGeminiKey())
+    return {
+      ok: hasSessionKey,
+      configured: hasSessionKey,
+      model: hasSessionKey ? 'gemini-3.5-flash-lite (browser session)' : undefined,
+      provider: hasSessionKey ? 'gemini-direct' : 'static-no-backend',
+      itemAnalysis: {
+        configured: hasSessionKey,
+        model: hasSessionKey ? 'gemini-3.5-flash-lite (browser session)' : undefined,
+        provider: hasSessionKey ? 'gemini-direct' : 'static-no-backend',
+      },
+      mcqGeneration: {
+        configured: hasSessionKey,
+        model: hasSessionKey ? 'gemini-3.5-flash-lite (browser session)' : undefined,
+        provider: hasSessionKey ? 'gemini-direct' : 'static-no-backend',
+      },
+    }
+  }
   try {
-    const r = await fetch(endpoint, { method: 'GET', signal: AbortSignal.timeout(5000) })
+    const r = await fetch(effective, { method: 'GET', signal: AbortSignal.timeout(5000) })
     if (!r.ok) return { ok: false, configured: false }
     const j = await r.json()
     return {
@@ -90,9 +116,18 @@ export async function fetchAiStatus(endpoint: string): Promise<AiStatus> {
 }
 
 async function postAi<T>(endpoint: string, task: 'revise' | 'generate_mcq', payload: unknown): Promise<{ data: T; model?: string }> {
+  const effective = getEffectiveAiEndpoint() || endpoint
+  if (task === 'revise' && shouldAvoidRelativeProbe(effective)) {
+    const sessionKey = getSessionGeminiKey()
+    if (!sessionKey) {
+      throw new AiError('Connect your Gemini session API key or backend URL above to suggest new questions on the live site.')
+    }
+    return runBrowserItemRevise(sessionKey, payload) as Promise<{ data: T; model?: string }>
+  }
+
   let r: Response
   try {
-    r = await fetch(endpoint, {
+    r = await fetch(effective, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ task, payload }),
