@@ -18,7 +18,13 @@ function hasStorage(): boolean {
 export function isStaticHosting(): boolean {
   if (typeof window === 'undefined') return false
   const h = window.location.hostname
-  return h.endsWith('github.io') || h.endsWith('pages.dev') || h.endsWith('netlify.app')
+  return h.endsWith('github.io') || h.endsWith('pages.dev')
+}
+
+export function isRemoteAppHost(): boolean {
+  if (typeof window === 'undefined') return false
+  const h = window.location.hostname
+  return h !== 'localhost' && h !== '127.0.0.1' && !h.endsWith('.local')
 }
 
 export function getCustomEndpoint(): string {

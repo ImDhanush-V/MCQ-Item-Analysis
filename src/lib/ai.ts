@@ -99,26 +99,43 @@ export async function fetchAiStatus(endpoint: string): Promise<AiStatus> {
   }
   try {
     const r = await fetch(effective, { method: 'GET', signal: AbortSignal.timeout(5000) })
-    if (!r.ok) return { ok: false, configured: false }
+    const ctype = r.headers.get('content-type') || ''
+    if (!r.ok || !ctype.includes('application/json')) return { ok: false, configured: false }
     const j = await r.json()
+    const serverConfigured = Boolean(j?.configured)
+    const sessionFallback = Boolean(getSessionGeminiKey())
     return {
       ok: Boolean(j?.ok),
-      configured: Boolean(j?.configured),
+      configured: serverConfigured || sessionFallback,
       model: typeof j?.model === 'string' ? j.model : undefined,
       provider: typeof j?.provider === 'string' ? j.provider : undefined,
-      itemAnalysis: j?.itemAnalysis,
-      mcqGeneration: j?.mcqGeneration,
+      itemAnalysis: {
+        configured: Boolean(j?.itemAnalysis?.configured) || sessionFallback,
+        model: j?.itemAnalysis?.model,
+        provider: j?.itemAnalysis?.provider,
+      },
+      mcqGeneration: {
+        configured: Boolean(j?.mcqGeneration?.configured) || sessionFallback,
+        model: j?.mcqGeneration?.model,
+        provider: j?.mcqGeneration?.provider,
+      },
       textbooks: Array.isArray(j?.textbooks) ? j.textbooks : undefined,
     }
   } catch {
-    return { ok: false, configured: false }
+    const sessionFallback = Boolean(getSessionGeminiKey())
+    return {
+      ok: sessionFallback,
+      configured: sessionFallback,
+      itemAnalysis: { configured: sessionFallback },
+      mcqGeneration: { configured: sessionFallback },
+    }
   }
 }
 
 async function postAi<T>(endpoint: string, task: 'revise' | 'generate_mcq', payload: unknown): Promise<{ data: T; model?: string }> {
   const effective = getEffectiveAiEndpoint() || endpoint
+  const sessionKey = getSessionGeminiKey()
   if (task === 'revise' && shouldAvoidRelativeProbe(effective)) {
-    const sessionKey = getSessionGeminiKey()
     if (!sessionKey) {
       throw new AiError('Connect your Gemini session API key or backend URL above to suggest new questions on the live site.')
     }
@@ -134,7 +151,10 @@ async function postAi<T>(endpoint: string, task: 'revise' | 'generate_mcq', payl
       signal: AbortSignal.timeout(45_000),
     })
   } catch {
-    throw new AiError('Could not reach the local AI endpoint (/api/ai). Make sure npm run dev is running.')
+    if (task === 'revise' && sessionKey) {
+      return runBrowserItemRevise(sessionKey, payload) as Promise<{ data: T; model?: string }>
+    }
+    throw new AiError('Could not reach the AI endpoint (/api/ai). Make sure npm run dev or the backend Worker is running.')
   }
   let j: any = null
   try {
@@ -143,12 +163,15 @@ async function postAi<T>(endpoint: string, task: 'revise' | 'generate_mcq', payl
     /* handled below */
   }
   if (!r.ok || !j?.data) {
+    if (task === 'revise' && sessionKey && (r.status === 503 || r.status === 404)) {
+      return runBrowserItemRevise(sessionKey, payload) as Promise<{ data: T; model?: string }>
+    }
     if (r.status === 404 && !j?.error) {
       const isGhPages = typeof window !== 'undefined' && window.location.hostname.endsWith('github.io')
       throw new AiError(
         isGhPages
           ? 'GitHub Pages hosts static files only (no /api/ai server, HTTP 404). Open locally with `npm run dev` at http://localhost:5173/ or set VITE_AI_ENDPOINT to your deployed backend.'
-          : 'AI API endpoint (/api/ai) returned HTTP 404. Launch with `npm run dev` (or `npm run preview`) and open http://localhost:5173/.',
+          : 'AI API endpoint (/api/ai) returned HTTP 404. Launch with `npm run dev` (or configure Netlify /api/ai proxy).',
       )
     }
     throw new AiError(j?.error || `AI request failed (${r.status}).`)

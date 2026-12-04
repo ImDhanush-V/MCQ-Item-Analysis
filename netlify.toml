@@ -5,6 +5,18 @@
 [build.environment]
   NODE_VERSION = "20"
 
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+# Proxy /api/ai to dedicated Cloudflare Workers backend
+[[redirects]]
+  from   = "/api/ai"
+  to     = "https://medqgen-ai.skinn.workers.dev/api/ai"
+  status = 200
+  force  = true
+
 # SPA fallback – all unmatched paths serve index.html so the React app handles routing
 [[redirects]]
   from   = "/*"

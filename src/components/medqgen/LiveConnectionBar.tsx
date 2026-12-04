@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Check, KeyRound, Link2 } from 'lucide-react'
 import {
   getCustomEndpoint,
   getSessionGeminiKey,
+  isRemoteAppHost,
   setCustomEndpoint,
   setSessionGeminiKey,
   shouldAvoidRelativeProbe,
@@ -10,14 +11,39 @@ import {
 import { site } from '@/config'
 
 export function LiveConnectionBar({ onChanged }: { onChanged?: () => void }) {
-  const needsSetup = shouldAvoidRelativeProbe(site.aiEndpoint)
+  const staticOnly = shouldAvoidRelativeProbe(site.aiEndpoint)
+  const remoteHost = isRemoteAppHost()
+  const [backendConfigured, setBackendConfigured] = useState<boolean>(!staticOnly)
   const [endpoint, setEndpoint] = useState(() => getCustomEndpoint())
   const [apiKey, setApiKey] = useState(() => getSessionGeminiKey())
-  const [open, setOpen] = useState(() => needsSetup && !getCustomEndpoint() && !getSessionGeminiKey())
+  const [open, setOpen] = useState(() => staticOnly && !getCustomEndpoint() && !getSessionGeminiKey())
   const [saved, setSaved] = useState(false)
 
-  const connected = Boolean(endpoint || apiKey || !needsSetup)
-  if (!needsSetup && !open) return null
+  useEffect(() => {
+    if (staticOnly || !remoteHost) return
+    let cancelled = false
+    fetch(endpoint || site.aiEndpoint, { method: 'GET' })
+      .then(async (r) => {
+        const ctype = r.headers.get('content-type') || ''
+        if (!r.ok || !ctype.includes('application/json')) return false
+        const j = await r.json()
+        return Boolean(j?.configured)
+      })
+      .catch(() => false)
+      .then((ok) => {
+        if (!cancelled) {
+          setBackendConfigured(ok)
+          if (!ok && !getSessionGeminiKey() && !getCustomEndpoint()) setOpen(true)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [staticOnly, remoteHost, endpoint])
+
+  const connected = Boolean(endpoint || apiKey || backendConfigured)
+  if (!remoteHost && backendConfigured && !open) return null
+  if (remoteHost && backendConfigured && !open) return null
 
   const save = (e: React.FormEvent) => {
     e.preventDefault()
@@ -39,7 +65,7 @@ export function LiveConnectionBar({ onChanged }: { onChanged?: () => void }) {
               ? endpoint
                 ? 'Connected to custom AI backend'
                 : 'Connected with browser-session Gemini key'
-              : 'Connect Live AI (Static Hosting)'}
+              : 'Connect Live AI (Backend Secrets / Session Key)'}
           </span>
         </div>
         <button
@@ -60,7 +86,7 @@ export function LiveConnectionBar({ onChanged }: { onChanged?: () => void }) {
       {open && (
         <form onSubmit={save} className="mt-3 flex flex-col gap-3">
           <p className="leading-relaxed text-slate-600">
-            Static hosting (GitHub Pages) has no built-in <code>/api/ai</code> server. Paste either your temporary session Gemini API key or your deployed Vercel/Render backend URL (kept in this browser session only):
+            Add your temporary session Gemini API key below (stays in this browser tab only) or add secrets to the Cloudflare Worker backend so no key is needed:
           </p>
           <div className="flex flex-col gap-1">
             <label htmlFor="live-gemini-key" className="font-semibold text-slate-700">
@@ -77,14 +103,14 @@ export function LiveConnectionBar({ onChanged }: { onChanged?: () => void }) {
           </div>
           <div className="flex flex-col gap-1">
             <label htmlFor="live-backend-url" className="flex items-center gap-1 font-semibold text-slate-700">
-              <Link2 className="size-3" /> Or Deployed Backend URL
+              <Link2 className="size-3" /> Or Custom AI Backend URL
             </label>
             <input
               id="live-backend-url"
               type="url"
               value={endpoint}
               onChange={(e) => setEndpoint(e.target.value)}
-              placeholder="https://your-backend.vercel.app/api/ai"
+              placeholder="https://medqgen-ai.skinn.workers.dev/api/ai"
               className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 focus-visible:border-primary focus-visible:outline-none"
             />
           </div>

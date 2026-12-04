@@ -140,12 +140,17 @@ export async function generateCoupledCommunityMedicineMcqs(params: {
     /* handled below */
   }
   if (!r.ok || !j?.data) {
+    if (sessionKey && (r.status === 503 || r.status === 404)) {
+      const browserRes = await runBrowserCoupledMcq(sessionKey, params)
+      COUPLED_RESPONSE_CACHE.set(cacheKey, { ...browserRes, ts: Date.now() })
+      return browserRes
+    }
     if (r.status === 404 && !j?.error) {
       const isGhPages = typeof window !== 'undefined' && window.location.hostname.endsWith('github.io')
       throw new AiError(
         isGhPages
-          ? 'GitHub Pages hosts static files only (no /api/ai server, HTTP 404). Open locally with `npm run dev` at http://localhost:5173/ or set VITE_AI_ENDPOINT to your deployed backend.'
-          : 'AI API endpoint (/api/ai) returned HTTP 404. Launch with `npm run dev` (or `npm run preview`) and open http://localhost:5173/.',
+          ? 'GitHub Pages hosts static files only (no /api/ai server, HTTP 404). Enter a session Gemini API key in "Connect Live AI" or set VITE_AI_ENDPOINT.'
+          : 'AI API endpoint (/api/ai) returned HTTP 404. Connect a session key or custom backend URL in "Connect Live AI".',
       )
     }
     throw new AiError(j?.error || `Generation failed (HTTP ${r.status}).`)
