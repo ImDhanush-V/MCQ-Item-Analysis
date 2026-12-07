@@ -78,6 +78,69 @@ export interface CoupledMcqOutput {
   }
 }
 
+function normalizePart(raw: any): CoupledPart {
+  const optsRaw = raw?.options
+  const options: Record<'A' | 'B' | 'C' | 'D', string> = { A: '', B: '', C: '', D: '' }
+  if (Array.isArray(optsRaw)) {
+    ;(['A', 'B', 'C', 'D'] as const).forEach((l, i) => {
+      options[l] = String(optsRaw[i] ?? '').trim()
+    })
+  } else if (optsRaw && typeof optsRaw === 'object') {
+    ;(['A', 'B', 'C', 'D'] as const).forEach((l) => {
+      options[l] = String(optsRaw[l] ?? optsRaw[l.toLowerCase()] ?? '').trim()
+    })
+  }
+  const key = String(raw?.correctOption ?? raw?.correct_option ?? raw?.answer ?? 'A')
+    .trim()
+    .toUpperCase()
+    .slice(0, 1)
+  const correctOption: 'A' | 'B' | 'C' | 'D' =
+    key === 'A' || key === 'B' || key === 'C' || key === 'D' ? key : 'A'
+
+  return {
+    leadIn: String(raw?.leadIn ?? raw?.lead_in ?? raw?.question ?? '').trim(),
+    options,
+    correctOption,
+    rationale: raw?.rationale ? String(raw.rationale).trim() : undefined,
+  }
+}
+
+export function normalizeCoupledOutput(
+  raw: any,
+  fallback?: { topic?: string; competencyCode?: string; competencyDescription?: string },
+): CoupledMcqOutput {
+  const rawScenarios = Array.isArray(raw?.scenarios)
+    ? raw.scenarios
+    : Array.isArray(raw?.items)
+      ? raw.items
+      : []
+
+  const scenarios: CoupledScenario[] = rawScenarios.map((sc: any, idx: number) => ({
+    number: Number(sc?.number ?? idx + 1) || idx + 1,
+    scenario: String(sc?.scenario ?? sc?.vignette ?? sc?.stem ?? '').trim(),
+    part1: normalizePart(sc?.part1 ?? sc?.part_1 ?? sc?.i),
+    part2: normalizePart(sc?.part2 ?? sc?.part_2 ?? sc?.ii),
+  }))
+
+  const slos = Array.isArray(raw?.specificLearningObjectives)
+    ? raw.specificLearningObjectives.map((s: unknown) => String(s ?? '').trim()).filter(Boolean)
+    : []
+
+  return {
+    topic: String(raw?.topic || fallback?.topic || 'Community Medicine'),
+    competency: String(
+      raw?.competency ||
+        (fallback?.competencyCode ? `${fallback.competencyCode} — ${fallback.competencyDescription ?? ''}` : ''),
+    ),
+    specificLearningObjectives: slos,
+    cognitiveLevel: String(raw?.cognitiveLevel || 'Interpretation and Problem-solving'),
+    referenceTextbook: String(raw?.referenceTextbook || 'Sunder Lal, Adarsh, Pankaj 8e (2023)'),
+    scenarios,
+    retrievedPassages: Array.isArray(raw?.retrievedPassages) ? raw.retrievedPassages : undefined,
+    qualityAudit: raw?.qualityAudit,
+  }
+}
+
 export async function generateCoupledCommunityMedicineMcqs(params: {
   topic: string
   competencyCode: string
@@ -114,7 +177,11 @@ export async function generateCoupledCommunityMedicineMcqs(params: {
       /* handled below */
     }
     if (r.ok && j?.data) {
-      return { data: j.data as CoupledMcqOutput, model: typeof j.model === 'string' ? j.model : undefined }
+      const normalized = normalizeCoupledOutput(j.data, params)
+      if (normalized.scenarios.length === 0) {
+        throw new AiError('The AI returned an empty question list. Please click Generate MCQs again.')
+      }
+      return { data: normalized, model: typeof j.model === 'string' ? j.model : undefined }
     }
 
     if ([502, 503, 504].includes(r.status) && attempt === 0) {

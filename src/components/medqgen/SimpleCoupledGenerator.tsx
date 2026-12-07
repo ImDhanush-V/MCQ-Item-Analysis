@@ -156,6 +156,7 @@ export function SimpleCoupledGenerator() {
         count,
       })
       setRun({ kind: 'done', output: res.data, model: res.model })
+      window.scrollTo({ top: 0, behavior: 'smooth' })
     } catch (err) {
       setRun({
         kind: 'error',
@@ -227,17 +228,15 @@ export function SimpleCoupledGenerator() {
         <div className="h-72 w-[48rem] rounded-full bg-gradient-to-r from-primary/10 via-teal-400/10 to-sky-400/10 blur-3xl" />
       </div>
 
-      <AnimatePresence mode="wait">
-        {/* 1. Centered Single-Column Trending Animated Composer */}
-        {run.kind !== 'done' && (
-          <motion.div
-            key="composer"
-            initial={{ opacity: 0, y: 14 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -12, scale: 0.99 }}
-            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-            className="mx-auto flex w-full max-w-[600px] flex-col gap-6"
-          >
+      {/* 1. Centered Single-Column Trending Animated Composer */}
+      {run.kind !== 'done' && (
+        <motion.div
+          key="composer"
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+          className="mx-auto flex w-full max-w-[600px] flex-col gap-6"
+        >
             {/* Status Pill & Heading */}
             <div className="flex flex-col items-center text-center">
               <motion.div
@@ -288,25 +287,16 @@ export function SimpleCoupledGenerator() {
                 key="loading-card"
                 initial={{ opacity: 0, scale: 0.97 }}
                 animate={{ opacity: 1, scale: 1 }}
-                transition={{ duration: 0.25 }}
+                transition={{ duration: 0.22 }}
                 aria-busy="true"
                 aria-live="polite"
                 className="flex flex-col items-center justify-center rounded-3xl border border-slate-200/90 bg-white px-6 py-10 text-center shadow-[0_20px_50px_-24px_rgba(15,23,42,0.18)]"
               >
                 <DnaHelixLoader />
 
-                <AnimatePresence mode="wait">
-                  <motion.p
-                    key={loadingIdx}
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -6 }}
-                    transition={{ duration: 0.2 }}
-                    className="mt-3 text-sm font-bold text-slate-900"
-                  >
-                    {LOADING_MESSAGES[loadingIdx]}
-                  </motion.p>
-                </AnimatePresence>
+                <p className="mt-3 text-sm font-bold text-slate-900">
+                  {LOADING_MESSAGES[loadingIdx]}
+                </p>
 
                 <div className="mt-3 flex items-center gap-1.5">
                   {LOADING_MESSAGES.map((_, idx) => (
@@ -324,10 +314,7 @@ export function SimpleCoupledGenerator() {
                 </p>
               </motion.div>
             ) : (
-              <motion.div
-                layout
-                className="rounded-3xl border border-slate-200/90 bg-white p-6 shadow-[0_20px_55px_-24px_rgba(15,23,42,0.18)] sm:p-8"
-              >
+              <div className="rounded-3xl border border-slate-200/90 bg-white p-6 shadow-[0_20px_55px_-24px_rgba(15,23,42,0.18)] sm:p-8">
                 {/* Clean 3-Step Visual Progress Bar */}
                 <div className="mb-6 flex items-center justify-between gap-2 rounded-2xl border border-slate-100 bg-slate-50/80 px-4 py-2.5 text-[11.5px] font-semibold text-slate-600">
                   <span className="inline-flex items-center gap-1.5 text-primary">
@@ -372,30 +359,21 @@ export function SimpleCoupledGenerator() {
                       searchPlaceholder="Search CM code or keyword…"
                     />
 
-                    <AnimatePresence mode="wait">
-                      {selectedComp && (
-                        <motion.div
-                          key={selectedComp.code}
-                          initial={{ opacity: 0, y: 4 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={{ opacity: 0, y: -4 }}
-                          transition={{ duration: 0.16 }}
-                          className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-50 px-3 py-2 text-[11.5px] text-slate-600"
-                        >
-                          <span className="font-bold text-slate-800">{selectedComp.code}</span>
-                          <span>·</span>
-                          <span>{DOMAIN_LABELS[selectedComp.domain] ?? selectedComp.domain}</span>
-                          <span>·</span>
-                          <span>{LEVEL_LABELS[selectedComp.level] ?? selectedComp.level}</span>
-                          {selectedComp.mcq_suitable && (
-                            <span className="ml-auto inline-flex items-center gap-1 rounded-full bg-emerald-100/80 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-800">
-                              <Check className="size-3" />
-                              MCQ Ideal
-                            </span>
-                          )}
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
+                    {selectedComp && (
+                      <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-50 px-3 py-2 text-[11.5px] text-slate-600">
+                        <span className="font-bold text-slate-800">{selectedComp.code}</span>
+                        <span>·</span>
+                        <span>{DOMAIN_LABELS[selectedComp.domain] ?? selectedComp.domain}</span>
+                        <span>·</span>
+                        <span>{LEVEL_LABELS[selectedComp.level] ?? selectedComp.level}</span>
+                        {selectedComp.mcq_suitable && (
+                          <span className="ml-auto inline-flex items-center gap-1 rounded-full bg-emerald-100/80 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-800">
+                            <Check className="size-3" />
+                            MCQ Ideal
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Pill Selector */}
@@ -465,21 +443,20 @@ export function SimpleCoupledGenerator() {
                     <span>Generate MCQs</span>
                   </motion.button>
                 </form>
-              </motion.div>
+              </div>
             )}
           </motion.div>
         )}
 
-        {/* 2. Interactive Animated Clinical Report */}
-        {run.kind === 'done' && (
-          <motion.div
-            key="report"
-            initial={{ opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-            transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
-            className="mx-auto flex w-full max-w-[840px] flex-col gap-5"
-          >
+      {/* 2. Interactive Animated Clinical Report */}
+      {run.kind === 'done' && (
+        <motion.div
+          key="report"
+          initial={{ opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+          className="mx-auto flex w-full max-w-[840px] flex-col gap-5"
+        >
             {/* Top Navigation & Quick Actions */}
             <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
               <motion.button
@@ -839,7 +816,6 @@ export function SimpleCoupledGenerator() {
             </div>
           </motion.div>
         )}
-      </AnimatePresence>
     </section>
   )
 }

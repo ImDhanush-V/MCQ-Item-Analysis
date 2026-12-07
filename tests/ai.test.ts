@@ -4,7 +4,7 @@ import { handleAi } from '../server/ai-core.ts'
 import { checkInputs } from '../src/lib/check.ts'
 import { analyse } from '../src/lib/stats.ts'
 import { extractItemComponent, formatMcqAsText, prefillQuestionText, summarizeExtractedComponent } from '../src/lib/ai.ts'
-import { formatCoupledOutputTemplate } from '../src/lib/coupledMcq.ts'
+import { formatCoupledOutputTemplate, normalizeCoupledOutput } from '../src/lib/coupledMcq.ts'
 import { auditCoupledScenarioDeterministic } from '../server/quality-audit.ts'
 import { retrieveTextbookPassages } from '../server/rag.ts'
 import type { Grid } from '../src/lib/text.ts'
@@ -162,6 +162,20 @@ test('formatCoupledOutputTemplate matches Output template for MCQs format', () =
   assert.ok(txt.includes('   i) Which study design is best?'))
   assert.ok(txt.includes('   ii) Immediate intervention?'))
   assert.ok(txt.includes('Answer Key: i) - A, ii) - B'))
+
+  const norm = normalizeCoupledOutput({
+    items: [
+      {
+        vignette: 'Case vignette',
+        part_1: { question: 'Lead 1', options: ['Opt A', 'Opt B', 'Opt C', 'Opt D'], answer: 'c' },
+        part_2: { lead_in: 'Lead 2' },
+      },
+    ],
+  }, { topic: 'Topic 1', competencyCode: 'CM1.1', competencyDescription: 'Public health' })
+  assert.equal(norm.scenarios.length, 1)
+  assert.equal(norm.scenarios[0].part1.options.C, 'Opt C')
+  assert.equal(norm.scenarios[0].part1.correctOption, 'C')
+  assert.equal(norm.scenarios[0].part2.options.A, '')
 })
 
 test('retrieveTextbookPassages retrieves real Sunder Lal 8e passages with page citations', () => {
