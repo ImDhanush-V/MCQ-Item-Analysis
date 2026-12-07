@@ -4,6 +4,7 @@
 
 import { getIndexedTextbookSummary, retrieveTextbookPassages, type RagPassage } from './rag.ts'
 import { auditCoupledScenarioDeterministic, type CoupledScenarioDraft, type ScenarioAuditReport } from './quality-audit.ts'
+import { listApprovedTrainingEntries, saveApprovedTrainingBatch } from './db.ts'
 
 export interface Env {
   AI_API_KEY?: string
@@ -27,7 +28,7 @@ const MODEL_FALLBACKS = [
   'gemini-3.1-flash-lite',
   'gemini-flash-latest',
 ]
-const MAX_BODY = 48_000
+const MAX_BODY = 96_000
 const LETTERS = 'ABCDEFGH'
 
 const num = (x: unknown, lo = -1e6, hi = 1e6): number => {
@@ -220,6 +221,54 @@ function buildCoupledCommunityMedicinePrompt(p: any): { spec: PromptSpec; passag
   ].join('\n\n')
 
   return { spec: { system, user, maxTokens: Math.min(6000, Math.max(2400, 900 + count * 900)) }, passages }
+}
+
+function buildGeminiQualityAuditPrompt(
+  currentOutput: any,
+  audits: ScenarioAuditReport[],
+  passages: RagPassage[],
+): PromptSpec {
+  const detSummary = audits
+    .map(
+      (a, idx) =>
+        `Scenario ${idx + 1}: Score ${a.totalScore}/30, Critical ${a.criticalGatesPassed}/9, Issues: ${a.defects.join(' | ') || 'None detected'}`,
+    )
+    .join('\n')
+
+  const ragNotes =
+    passages.length > 0
+      ? `Reference excerpts:\n` +
+        passages.map((g, i) => `[${i + 1}] ${g.book_title} (${g.chapter}, p.${g.page_number}): ${g.content.slice(0, 260).replace(/\s+/g, ' ').trim()}`).join('\n')
+      : ''
+
+  return {
+    system: [
+      'You are an MBBS Community Medicine Quality Auditor verifying coupled MCQs against the 15-Criterion Psychometric Quality Checklist.',
+      'Check: S1-S3 (authentic realistic scenario 45-95 words, self-contained), C1-C3 (application/problem-solving pathway, independent parts i & ii, zero forward-feeding), L1-L3 (Cover Test pass, positive phrasing with zero NOT/EXCEPT, single construct), O1-O6 (homogeneous options A-D, plausible clinical distractors, balanced word length <=1.5x, zero absolutes/vague terms/all-of-above/buzzwords).',
+      'Test every scenario and fix any weakness directly (preserving valid answer keys and accurate citations). Return valid JSON only.',
+    ].join(' '),
+    user: [
+      `Draft Coupled MCQs:\n${JSON.stringify({
+        topic: currentOutput?.topic,
+        competency: currentOutput?.competency,
+        specificLearningObjectives: currentOutput?.specificLearningObjectives,
+        referenceTextbook: currentOutput?.referenceTextbook,
+        scenarios: currentOutput?.scenarios ?? [],
+      })}`,
+      `Automated 15-Rule Scan:\n${detSummary}`,
+      ragNotes,
+      `Respond with ONE JSON object:
+{
+  "auditSummary": "1 concise sentence stating what Gemini checked against the 15 quality rules.",
+  "improvementsMade": ["Concise improvement made (or 'All 15 quality criteria verified cleanly')"],
+  "criterionScores": { "S1": 2, "S2": 2, "S3": 2, "C1": 2, "C2": 2, "C3": 2, "L1": 2, "L2": 2, "L3": 2, "O1": 2, "O2": 2, "O3": 2, "O4": 2, "O5": 2, "O6": 2 },
+  "scenarios": [ /* exact full verified/improved scenarios array keeping same schema */ ]
+}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+    maxTokens: Math.min(6000, Math.max(2400, 900 + (currentOutput?.scenarios?.length ?? 2) * 900)),
+  }
 }
 
 function stripJsonFence(text: string): string {
@@ -434,6 +483,11 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
   const mcqCfg = resolveModuleConfig(env, 'mcq_generation')
 
   if (req.method === 'GET') {
+    const reqUrl = new URL(req.url)
+    if (reqUrl.searchParams.get('view') === 'approved') {
+      const saved = await listApprovedTrainingEntries(40)
+      return json(saved, 200, cors)
+    }
     return json({
       ok: true,
       configured: itemCfg.configured || mcqCfg.configured,
@@ -456,12 +510,32 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
 
   let prompt: PromptSpec
   let task: string
+  let body: any
   let retrievedPassages: RagPassage[] = []
   try {
     const raw = await req.text()
     if (raw.length > MAX_BODY) return json({ error: 'The request was too large.' }, 413, cors)
-    const body = JSON.parse(raw)
+    body = JSON.parse(raw)
     task = String(body?.task ?? '')
+    if (task === 'approve_mcq') {
+      const p = body?.payload ?? {}
+      if (!p?.competencyCode || !Array.isArray(p?.output?.scenarios) || p.output.scenarios.length === 0) {
+        throw new Bad('Cannot approve: missing competency or scenarios.')
+      }
+      const saved = await saveApprovedTrainingBatch({
+        topic: str(p.topic || p.output?.topic, 300),
+        competencyCode: str(p.competencyCode, 40),
+        competency: str(p.competency || p.output?.competency, 600),
+        output: p.output,
+        model: str(p.model || 'gemini', 120),
+        reviewerNotes: str(p.reviewerNotes || '', 600),
+      })
+      return json(saved, 200, cors)
+    }
+    if (task === 'list_approved') {
+      const saved = await listApprovedTrainingEntries(Number(body?.payload?.limit ?? 40))
+      return json(saved, 200, cors)
+    }
     if (task === 'revise') {
       prompt = buildRevisePrompt(body.payload)
     } else if (task === 'generate_mcq') {
@@ -486,6 +560,8 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
   }
 
   try {
+    const startedAt = Date.now()
+    const isServerless = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME)
     const validate =
       task === 'coupled_cm_mcq'
         ? (parsed: any) => Array.isArray(parsed?.scenarios) && parsed.scenarios.length > 0 && Boolean(parsed.scenarios[0]?.scenario)
@@ -494,14 +570,89 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
     if (!firstRes.ok) return json({ error: firstRes.error }, firstRes.status, cors)
 
     if (task === 'coupled_cm_mcq' && Array.isArray(firstRes.data?.scenarios)) {
-      // Instant local deterministic format/balance check (zero extra LLM calls or tokens)
-      const audits: ScenarioAuditReport[] = (firstRes.data.scenarios as CoupledScenarioDraft[]).map((sc) =>
+      let currentData = firstRes.data
+      let audits: ScenarioAuditReport[] = (currentData.scenarios as CoupledScenarioDraft[]).map((sc) =>
         auditCoupledScenarioDeterministic(sc),
       )
 
+      const iterationHistory: Array<{
+        iteration: number
+        stage: string
+        generatorModel: string
+        challengerModel: string
+        challengerSummary: string
+        challengerDefects: string[]
+        scenarios: ScenarioAuditReport[]
+      }> = [
+        {
+          iteration: 1,
+          stage: 'Iteration 1 · Initial Draft & 15-Rule Scan',
+          generatorModel: firstRes.model,
+          challengerModel: 'Deterministic 15-Rule Validator',
+          challengerSummary: `Scanned initial draft across all 15 psychometric criteria (${audits.map((a, i) => `S${i + 1}: ${a.totalScore}/30`).join(', ')}).`,
+          challengerDefects: audits.flatMap((a) => a.defects),
+          scenarios: audits,
+        },
+      ]
+
+      let iterationsRun = 1
+      const maxIterations = isServerless ? 2 : 3
+      let verifierModelName = 'Deterministic 15-Rule Validator'
+
+      // Iterative Gemini Quality Check & Rule Refinement loop (always safe: never turns a working draft into 502)
+      while (iterationsRun < maxIterations && (!isServerless || Date.now() - startedAt < 4_800)) {
+        const needsAnotherLocalPass =
+          iterationsRun === 1 || audits.some((a) => a.verdict !== 'APPROVED')
+        if (!needsAnotherLocalPass) break
+
+        const auditPrompt = buildGeminiQualityAuditPrompt(currentData, audits, retrievedPassages)
+        const checkRes = await invokeConfiguredModel(activeCfg, env, auditPrompt, validate)
+        if (!checkRes.ok || !Array.isArray(checkRes.data?.scenarios)) {
+          break
+        }
+
+        iterationsRun++
+        verifierModelName = checkRes.model
+        const aiScores =
+          checkRes.data?.criterionScores && typeof checkRes.data.criterionScores === 'object'
+            ? checkRes.data.criterionScores
+            : undefined
+
+        currentData = {
+          ...currentData,
+          scenarios: checkRes.data.scenarios,
+        }
+        audits = (currentData.scenarios as CoupledScenarioDraft[]).map((sc) =>
+          auditCoupledScenarioDeterministic(sc, aiScores),
+        )
+
+        const improvements = Array.isArray(checkRes.data?.improvementsMade)
+          ? checkRes.data.improvementsMade.map(String).filter(Boolean)
+          : []
+        const summaryText = String(
+          checkRes.data?.auditSummary ||
+            improvements.join('; ') ||
+            'Gemini tested all scenarios against the 15 quality criteria and verified option balance.',
+        )
+
+        iterationHistory.push({
+          iteration: iterationsRun,
+          stage: `Iteration ${iterationsRun} · Gemini Quality Check & Rule Refinement`,
+          generatorModel: checkRes.model,
+          challengerModel: `${checkRes.model} + 15-Rule Audit`,
+          challengerSummary: summaryText,
+          challengerDefects: audits.flatMap((a) => a.defects),
+          scenarios: audits,
+        })
+      }
+
+      if (audits.some((a) => a.verdict !== 'APPROVED')) {
+        audits = audits.map((a) => (a.verdict === 'APPROVED' ? a : { ...a, verdict: 'ESCALATE_TO_HUMAN' }))
+      }
+
       return json({
         data: {
-          ...firstRes.data,
+          ...currentData,
           retrievedPassages: retrievedPassages.map((p) => ({
             bookTitle: p.book_title,
             chapter: p.chapter,
@@ -509,10 +660,11 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
             excerpt: p.content.slice(0, 220),
           })),
           qualityAudit: {
-            iterationsRun: 1,
-            maxIterations: 1,
-            modelsUsed: { drafter: firstRes.model },
+            iterationsRun,
+            maxIterations,
+            modelsUsed: { drafter: firstRes.model, challenger: verifierModelName },
             scenarios: audits,
+            iterationHistory,
           },
         },
         model: firstRes.model,

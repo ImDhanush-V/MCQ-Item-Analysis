@@ -8,12 +8,16 @@ import {
   CheckCircle2,
   ChevronDown,
   Copy,
+  Database,
+  Download,
   Eye,
   EyeOff,
   FileSpreadsheet,
+  History,
   Printer,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   Stethoscope,
   Strikethrough,
@@ -27,7 +31,9 @@ import { DnaHelixLoader } from '@/components/medqgen/DnaHelixLoader'
 import { SilkySelect, type SilkyOption } from '@/components/medqgen/SilkySelect'
 import { fetchAiStatus, type AiStatus } from '@/lib/ai'
 import {
+  approveCoupledMcqsForTraining,
   coupledOutputToExcelSheets,
+  fetchApprovedTrainingList,
   formatCoupledOutputTemplate,
   generateCoupledCommunityMedicineMcqs,
   type CmCompetency,
@@ -54,9 +60,9 @@ const LEVEL_LABELS: Record<string, string> = {
 }
 
 const LOADING_MESSAGES = [
-  'Matching syllabus & Sunder Lal 8e excerpts…',
-  'Composing clinical vignette & paired stems…',
-  'Balancing distractors & verifying answer keys…',
+  'Matching syllabus & textbook excerpts…',
+  'Drafting clinical scenarios with Gemini…',
+  'Testing all 15 quality rules & refining…',
 ] as const
 
 type RunState =
@@ -83,13 +89,24 @@ export function SimpleCoupledGenerator() {
   const [quizAnswers, setQuizAnswers] = useState<Record<string, 'A' | 'B' | 'C' | 'D'>>({})
   const [struckOptions, setStruckOptions] = useState<Record<string, boolean>>({})
   const [revealKeys, setRevealKeys] = useState<boolean>(false)
-  const [showRefs, setShowRefs] = useState<boolean>(false)
+  const [showQualityDetails, setShowQualityDetails] = useState<boolean>(false)
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null)
+  const [reviewerNotes, setReviewerNotes] = useState<string>('')
+  const [approvalState, setApprovalState] = useState<
+    | { kind: 'idle' }
+    | { kind: 'saving' }
+    | { kind: 'saved'; savedToDb: boolean; totalSaved: number; jsonlLine: string; message?: string }
+    | { kind: 'error'; message: string }
+  >({ kind: 'idle' })
+  const [dbTotal, setDbTotal] = useState<number>(0)
 
   useEffect(() => {
     let alive = true
     fetchAiStatus(site.aiEndpoint).then((status) => {
       if (alive) setAiStatus(status)
+    })
+    fetchApprovedTrainingList().then((res) => {
+      if (alive && res.available) setDbTotal(res.total)
     })
     return () => {
       alive = false
@@ -145,7 +162,9 @@ export function SimpleCoupledGenerator() {
     setQuizAnswers({})
     setStruckOptions({})
     setRevealKeys(false)
-    setShowRefs(false)
+    setShowQualityDetails(false)
+    setApprovalState({ kind: 'idle' })
+    setReviewerNotes('')
     try {
       const res = await generateCoupledCommunityMedicineMcqs({
         topic: selectedTopic.label,
@@ -761,57 +780,249 @@ export function SimpleCoupledGenerator() {
                 </motion.article>
               ))}
 
-              {/* Simple Footer Check & Reference */}
-              <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-3.5 text-xs text-slate-600">
+              {/* Expandable Quality Check & Iteration Report (hidden behind click to keep report simple) */}
+              <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-slate-50/75 p-4 text-xs text-slate-600 print:hidden">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge variant={qualityNotes.length === 0 ? 'success' : 'warning'} size="sm" withIcon>
-                      {qualityNotes.length === 0 ? 'Format Verified' : 'Quick Check Suggested'}
+                      {qualityNotes.length === 0 ? '15-Rule Check Passed' : 'Faculty Check Suggested'}
                     </Badge>
+                    {run.output.qualityAudit?.scenarios?.[0] && (
+                      <span className="font-semibold text-slate-800">
+                        {run.output.qualityAudit.scenarios[0].totalScore}/{run.output.qualityAudit.scenarios[0].maxScore} ·{' '}
+                        {run.output.qualityAudit.scenarios[0].criticalGatesPassed}/9 critical ·{' '}
+                        {run.output.qualityAudit.iterationsRun} {run.output.qualityAudit.iterationsRun === 1 ? 'pass' : 'iterations'}
+                      </span>
+                    )}
+                    <span className="hidden sm:inline text-slate-400">·</span>
                     <span>
-                      <strong>Textbook:</strong> {run.output.referenceTextbook}
+                      <strong>Ref:</strong> {run.output.referenceTextbook}
                     </span>
                   </div>
 
-                  {run.output.retrievedPassages && run.output.retrievedPassages.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowRefs((v) => !v)}
-                      className="inline-flex cursor-pointer items-center gap-1 font-semibold text-primary hover:underline print:hidden"
-                    >
-                      <BookOpen className="size-3.5" />
-                      {showRefs ? 'Hide excerpts' : 'View textbook excerpts'}
-                      <ChevronDown className={cn('size-3.5 transition-transform', showRefs && 'rotate-180')} />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowQualityDetails((v) => !v)}
+                    aria-expanded={showQualityDetails}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-primary shadow-2xs transition-colors hover:bg-slate-50"
+                  >
+                    <ShieldCheck className="size-3.5" aria-hidden="true" />
+                    {showQualityDetails ? 'Hide Quality & Iterations' : 'Inspect Quality & Iterations'}
+                    <ChevronDown className={cn('size-3.5 transition-transform', showQualityDetails && 'rotate-180')} />
+                  </button>
                 </div>
 
-                {qualityNotes.length > 0 && (
+                {qualityNotes.length > 0 && !showQualityDetails && (
                   <p className="text-amber-900">
                     <strong>Note:</strong> {qualityNotes.join(' · ')}
                   </p>
                 )}
 
                 <AnimatePresence initial={false}>
-                  {showRefs && run.output.retrievedPassages && (
+                  {showQualityDetails && (
                     <motion.div
                       initial={{ opacity: 0, height: 0 }}
                       animate={{ opacity: 1, height: 'auto' }}
                       exit={{ opacity: 0, height: 0 }}
-                      transition={{ duration: 0.2 }}
-                      className="flex flex-col gap-2 overflow-hidden border-t border-slate-200 pt-2.5"
+                      transition={{ duration: 0.22 }}
+                      className="flex flex-col gap-4 overflow-hidden border-t border-slate-200 pt-3.5"
                     >
-                      {run.output.retrievedPassages.map((p, i) => (
-                        <div key={i}>
-                          <span className="font-semibold text-slate-800">
-                            {p.bookTitle} ({p.chapter}, p. {p.pageNumber}):
-                          </span>{' '}
-                          {p.excerpt}…
+                      {/* Iteration Timeline */}
+                      {run.output.qualityAudit?.iterationHistory &&
+                        run.output.qualityAudit.iterationHistory.length > 0 && (
+                          <div className="flex flex-col gap-2">
+                            <p className="flex items-center gap-1.5 font-bold uppercase tracking-wider text-slate-700">
+                              <History className="size-3.5 text-primary" aria-hidden="true" />
+                              Gemini Quality Check &amp; Iteration Process
+                            </p>
+                            <div className="grid gap-2.5 sm:grid-cols-2">
+                              {run.output.qualityAudit.iterationHistory.map((step) => (
+                                <div key={step.iteration} className="rounded-xl border border-slate-200 bg-white p-3.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                    <span className="font-bold text-primary">{step.stage}</span>
+                                    {step.scenarios[0] && (
+                                      <Badge
+                                        variant={step.scenarios[0].verdict === 'APPROVED' ? 'success' : 'warning'}
+                                        size="sm"
+                                      >
+                                        {step.scenarios[0].totalScore}/30
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  <p className="mt-1.5 leading-relaxed text-slate-600">{step.challengerSummary}</p>
+                                  {step.challengerDefects.length > 0 && (
+                                    <p className="mt-1 text-[11px] text-amber-800">
+                                      Flagged: {step.challengerDefects.slice(0, 2).join('; ')}
+                                    </p>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                      {/* 15-Rule Checklist Scorecard */}
+                      {run.output.qualityAudit?.scenarios?.map((scAudit, sIdx) => (
+                        <div key={sIdx} className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                          <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50 px-3.5 py-2 font-bold text-slate-800">
+                            <span>Scenario {sIdx + 1} · 15-Criterion Quality Report</span>
+                            <span>
+                              {scAudit.totalScore}/{scAudit.maxScore} · {scAudit.criticalGatesPassed}/{scAudit.totalCriticalGates} Critical
+                            </span>
+                          </div>
+                          <div className="overflow-x-auto">
+                            <table className="w-full border-collapse text-left text-[11.5px]">
+                              <thead>
+                                <tr className="border-b border-slate-100 text-slate-500">
+                                  <th className="px-3 py-1.5">Rule</th>
+                                  <th className="px-3 py-1.5">Check</th>
+                                  <th className="px-3 py-1.5">Score</th>
+                                  <th className="px-3 py-1.5">Verification Note</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {scAudit.criteria.map((cr) => (
+                                  <tr key={cr.id} className="border-b border-slate-100 last:border-b-0">
+                                    <td className="px-3 py-1.5 font-bold text-slate-700">{cr.id}</td>
+                                    <td className="px-3 py-1.5 font-medium text-slate-800">{cr.name}</td>
+                                    <td className="px-3 py-1.5">
+                                      <Badge
+                                        variant={cr.score === 2 ? 'success' : cr.score === 1 ? 'warning' : 'destructive'}
+                                        size="sm"
+                                      >
+                                        {cr.score}/2
+                                      </Badge>
+                                    </td>
+                                    <td className="px-3 py-1.5 text-slate-600">{cr.note}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
                         </div>
                       ))}
+
+                      {/* Textbook Excerpts Checked */}
+                      {run.output.retrievedPassages && run.output.retrievedPassages.length > 0 && (
+                        <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3.5">
+                          <span className="inline-flex items-center gap-1.5 font-bold text-slate-800">
+                            <BookOpen className="size-3.5 text-primary" aria-hidden="true" />
+                            Textbook Excerpts Referenced
+                          </span>
+                          {run.output.retrievedPassages.map((p, i) => (
+                            <div key={i} className="leading-relaxed">
+                              <span className="font-semibold text-slate-800">
+                                {p.bookTitle} ({p.chapter}, p. {p.pageNumber}):
+                              </span>{' '}
+                              {p.excerpt}…
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </motion.div>
                   )}
                 </AnimatePresence>
+              </div>
+
+              {/* Professor Approval & Save to Database for Model Training */}
+              <div className="flex flex-col gap-3 rounded-2xl border border-primary/20 bg-primary/[0.03] p-4 sm:p-5 print:hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <div className="flex size-8 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                      <Database className="size-4" aria-hidden="true" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Professor Approval &amp; Training Database
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Approve verified questions to store them in your database for future model training.
+                      </p>
+                    </div>
+                  </div>
+                  <Badge variant="secondary" size="sm">
+                    {dbTotal} saved in Training DB
+                  </Badge>
+                </div>
+
+                {approvalState.kind === 'saved' ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
+                    <span className="inline-flex items-center gap-1.5 font-bold">
+                      <CheckCircle2 className="size-4 text-emerald-600" aria-hidden="true" />
+                      {approvalState.savedToDb
+                        ? `Approved & saved to Training Database (Total saved: ${approvalState.totalSaved}).`
+                        : approvalState.message || 'Approved! Download the JSONL training record below.'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const blob = new Blob([`${approvalState.jsonlLine}\n`], {
+                          type: 'application/x-ndjson;charset=utf-8',
+                        })
+                        const url = URL.createObjectURL(blob)
+                        const a = document.createElement('a')
+                        a.href = url
+                        a.download = `training_${selectedComp?.code ?? 'CM'}.jsonl`
+                        a.click()
+                        URL.revokeObjectURL(url)
+                      }}
+                      className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 font-semibold text-emerald-800 hover:bg-emerald-100/60"
+                    >
+                      <Download className="size-3.5" />
+                      Download Training JSONL
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                    <input
+                      type="text"
+                      value={reviewerNotes}
+                      onChange={(e) => setReviewerNotes(e.target.value)}
+                      placeholder="Optional professor note (e.g., Validated for UG CBME training set)…"
+                      className="h-10 flex-1 rounded-xl border border-slate-200 bg-white px-3.5 text-xs text-slate-900 placeholder:text-slate-400 focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/15"
+                    />
+                    <motion.button
+                      type="button"
+                      disabled={approvalState.kind === 'saving'}
+                      whileTap={{ scale: 0.98 }}
+                      onClick={async () => {
+                        if (run.kind !== 'done' || !selectedComp) return
+                        setApprovalState({ kind: 'saving' })
+                        try {
+                          const res = await approveCoupledMcqsForTraining({
+                            topic: run.output.topic,
+                            competencyCode: selectedComp.code,
+                            competency: run.output.competency,
+                            output: run.output,
+                            model: run.model,
+                            reviewerNotes,
+                          })
+                          if (res.savedToDb) setDbTotal(res.totalSaved)
+                          setApprovalState({
+                            kind: 'saved',
+                            savedToDb: res.savedToDb,
+                            totalSaved: res.totalSaved,
+                            jsonlLine: res.jsonlLine,
+                            message: res.message,
+                          })
+                        } catch (err) {
+                          setApprovalState({
+                            kind: 'error',
+                            message: err instanceof Error ? err.message : 'Could not save to database.',
+                          })
+                        }
+                      }}
+                      className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-bold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:opacity-60"
+                    >
+                      <ShieldCheck className="size-4" aria-hidden="true" />
+                      {approvalState.kind === 'saving' ? 'Saving…' : 'Approve & Save to DB'}
+                    </motion.button>
+                  </div>
+                )}
+
+                {approvalState.kind === 'error' && (
+                  <p className="text-xs font-medium text-rose-700">{approvalState.message}</p>
+                )}
               </div>
             </div>
           </motion.div>

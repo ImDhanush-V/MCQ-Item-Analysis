@@ -199,6 +199,54 @@ export async function generateCoupledCommunityMedicineMcqs(params: {
   throw new AiError(lastErr)
 }
 
+export async function approveCoupledMcqsForTraining(params: {
+  topic: string
+  competencyCode: string
+  competency: string
+  output: CoupledMcqOutput
+  model?: string
+  reviewerNotes?: string
+}): Promise<{ savedToDb: boolean; id?: number; totalSaved: number; jsonlLine: string; message?: string }> {
+  const r = await fetch(site.aiEndpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ task: 'approve_mcq', payload: params }),
+    signal: AbortSignal.timeout(15_000),
+  })
+  const j = await r.json().catch(() => null)
+  if (!r.ok || !j) {
+    throw new AiError(j?.error || `Could not save approval (HTTP ${r.status}).`)
+  }
+  return j
+}
+
+export async function fetchApprovedTrainingList(): Promise<{
+  available: boolean
+  total: number
+  items: Array<{
+    id: number
+    topic: string
+    competencyCode: string
+    competency: string
+    scenarioCount: number
+    qualityScore: number
+    criticalGatesPassed: number
+    iterationsRun: number
+    model: string
+    promptText: string
+    responseJson: string
+    createdAt: string
+  }>
+}> {
+  try {
+    const r = await fetch(`${site.aiEndpoint}?view=approved`, { signal: AbortSignal.timeout(6_000) })
+    if (!r.ok) return { available: false, total: 0, items: [] }
+    return await r.json()
+  } catch {
+    return { available: false, total: 0, items: [] }
+  }
+}
+
 /** Formats output strictly following docs/Output template for MCQs'.pdf */
 export function formatCoupledOutputTemplate(out: CoupledMcqOutput): string {
   const slos = out.specificLearningObjectives

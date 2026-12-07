@@ -317,7 +317,7 @@ test('coupled_cm_mcq uses single-call Gemini generation, retries transient 502 v
     const errBody: any = await rBlocked.json()
     assert.ok(String(errBody.error).toLowerCase().includes('exhausted'))
 
-    // 2) First Gemini model returns 502 -> falls back automatically to next Gemini model and succeeds on first click
+    // 2) First Gemini model returns 502 -> falls back cleanly, then runs Gemini 15-rule Quality Check iteration
     geminiCalls = 0
     globalThis.fetch = async (url: string | URL | Request) => {
       const target = String(url)
@@ -326,9 +326,32 @@ test('coupled_cm_mcq uses single-call Gemini generation, retries transient 502 v
         if (geminiCalls === 1) {
           return new Response(JSON.stringify({ error: { message: 'Transient backend 502' } }), { status: 502 })
         }
+        if (geminiCalls === 2) {
+          return new Response(
+            JSON.stringify({
+              candidates: [{ content: { parts: [{ text: JSON.stringify(validScenarioPayload) }] } }],
+            }),
+            { status: 200 },
+          )
+        }
         return new Response(
           JSON.stringify({
-            candidates: [{ content: { parts: [{ text: JSON.stringify(validScenarioPayload) }] } }],
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        auditSummary: 'Verified all 15 criteria and confirmed option balance.',
+                        improvementsMade: ['All 15 quality criteria verified cleanly'],
+                        criterionScores: { S1: 2, S2: 2, S3: 2, C1: 2, C2: 2, C3: 2, L1: 2, L2: 2, L3: 2, O1: 2, O2: 2, O3: 2, O4: 2, O5: 2, O6: 2 },
+                        scenarios: validScenarioPayload.scenarios,
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
           }),
           { status: 200 },
         )
@@ -353,12 +376,11 @@ test('coupled_cm_mcq uses single-call Gemini generation, retries transient 502 v
       { MCQ_AI_API_KEY: 'gem-key' },
     )
     assert.equal(rSuccess.status, 200)
-    // Only 1 successful generation (first call 502 + fallback 200), zero debate/council calls afterwards
-    assert.equal(geminiCalls, 2)
+    assert.equal(geminiCalls, 3)
     const okBody: any = await rSuccess.json()
     assert.equal(okBody.data.scenarios.length, 1)
-    assert.equal(okBody.data.qualityAudit.iterationsRun, 1)
-    assert.equal(okBody.data.qualityAudit.maxIterations, 1)
+    assert.equal(okBody.data.qualityAudit.iterationsRun, 2)
+    assert.equal(okBody.data.qualityAudit.iterationHistory.length, 2)
     assert.equal(okBody.data.qualityAudit.scenarios[0].verdict, 'APPROVED')
   } finally {
     globalThis.fetch = realFetch
