@@ -227,11 +227,9 @@ test('15-criterion Coupled MCQ Quality Audit passes benchmark and rejects red-fl
   assert.ok(flawed.defects.some((d) => d.startsWith('C2:')))
 })
 
-test('coupled_cm_mcq halts Gemini on 429 quota exhaustion and fails over to MedGemma + Peer Arbiter', async () => {
+test('coupled_cm_mcq uses single-call Gemini generation, retries transient 502 via fallback model, and halts on 429', async () => {
   const realFetch = globalThis.fetch
   let geminiCalls = 0
-  let medgemmaCalls = 0
-  let peerCalls = 0
 
   const validScenarioPayload = {
     topic: 'Topic 7: Epidemiology',
@@ -240,7 +238,7 @@ test('coupled_cm_mcq halts Gemini on 429 quota exhaustion and fails over to MedG
       'Select appropriate rapid outbreak investigation design',
       'Recommend immediate primary water-sanitation intervention',
     ],
-    cognitiveLevel: 'Interpretation and/or Problem-solving (applied across parts i and ii)',
+    cognitiveLevel: 'Interpretation and Problem-solving',
     referenceTextbook: 'Sunder Lal 8e (2023)',
     scenarios: [
       {
@@ -274,14 +272,14 @@ test('coupled_cm_mcq halts Gemini on 429 quota exhaustion and fails over to MedG
   }
 
   try {
-    // 1) Gemini returns 429; MedGemma & Peer Arbiter are both offline -> clean 429 after 1 Gemini call (no retries)
+    // 1) Gemini returns 429 -> halts immediately after 1 Gemini call (no council retries)
     globalThis.fetch = async (url: string | URL | Request) => {
       const target = String(url)
       if (target.includes('generativelanguage.googleapis.com')) {
         geminiCalls++
         return new Response(JSON.stringify({ error: { message: 'Quota exceeded' } }), { status: 429 })
       }
-      throw new Error('ECONNREFUSED')
+      throw new Error(`Unexpected external call: ${target}`)
     }
 
     const rBlocked = await handleAi(
@@ -298,57 +296,33 @@ test('coupled_cm_mcq halts Gemini on 429 quota exhaustion and fails over to MedG
           },
         }),
       }),
-      {
-        MCQ_AI_API_KEY: 'gem-key',
-        MODEL_BASE_URL: 'http://127.0.0.1:8000/v1',
-        MODEL_ID: 'google/medgemma-27b-text-it',
-        COUNCIL_BASE_URL: 'http://127.0.0.1:11434/v1',
-        COUNCIL_MODEL_ID: 'biomistral-7b',
-      },
+      { MCQ_AI_API_KEY: 'gem-key' },
     )
     assert.equal(rBlocked.status, 429)
     assert.equal(geminiCalls, 1)
     const errBody: any = await rBlocked.json()
     assert.ok(String(errBody.error).toLowerCase().includes('exhausted'))
 
-    // 2) Gemini returns 429; MedGemma drafts & Peer Arbiter critiques -> completes with 0 further Gemini calls
+    // 2) First Gemini model returns 502 -> falls back automatically to next Gemini model and succeeds on first click
     geminiCalls = 0
     globalThis.fetch = async (url: string | URL | Request) => {
       const target = String(url)
       if (target.includes('generativelanguage.googleapis.com')) {
         geminiCalls++
-        return new Response(JSON.stringify({ error: { message: 'RESOURCE_EXHAUSTED' } }), { status: 429 })
-      }
-      if (target.includes('127.0.0.1:8000')) {
-        medgemmaCalls++
-        return new Response(
-          JSON.stringify({ choices: [{ message: { content: JSON.stringify(validScenarioPayload) } }] }),
-          { status: 200 },
-        )
-      }
-      if (target.includes('127.0.0.1:11434')) {
-        peerCalls++
+        if (geminiCalls === 1) {
+          return new Response(JSON.stringify({ error: { message: 'Transient backend 502' } }), { status: 502 })
+        }
         return new Response(
           JSON.stringify({
-            choices: [
-              {
-                message: {
-                  content: JSON.stringify({
-                    needsRevision: false,
-                    critiqueSummary: 'All clinical stems and epidemiological options verified.',
-                    specificDefects: [],
-                  }),
-                },
-              },
-            ],
+            candidates: [{ content: { parts: [{ text: JSON.stringify(validScenarioPayload) }] } }],
           }),
           { status: 200 },
         )
       }
-      throw new Error(`Unexpected URL: ${target}`)
+      throw new Error(`Unexpected external call: ${target}`)
     }
 
-    const rFailover = await handleAi(
+    const rSuccess = await handleAi(
       new Request('http://localhost/api/ai', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -362,24 +336,16 @@ test('coupled_cm_mcq halts Gemini on 429 quota exhaustion and fails over to MedG
           },
         }),
       }),
-      {
-        MCQ_AI_API_KEY: 'gem-key',
-        MODEL_PROVIDER: 'gemini',
-        MODEL_BASE_URL: 'http://127.0.0.1:8000/v1',
-        MODEL_ID: 'google/medgemma-27b-text-it',
-        COUNCIL_BASE_URL: 'http://127.0.0.1:11434/v1',
-        COUNCIL_MODEL_ID: 'biomistral-7b',
-      },
+      { MCQ_AI_API_KEY: 'gem-key' },
     )
-    assert.equal(rFailover.status, 200)
-    assert.equal(geminiCalls, 1)
-    assert.ok(medgemmaCalls >= 1)
-    assert.ok(peerCalls >= 1)
-    const okBody: any = await rFailover.json()
-    assert.equal(okBody.data.qualityAudit.geminiQuotaExhausted, true)
-    assert.equal(okBody.data.qualityAudit.modelsUsed.drafter, 'google/medgemma-27b-text-it')
-    assert.equal(okBody.data.qualityAudit.modelsUsed.challenger, 'biomistral-7b')
-    assert.ok(String(okBody.data.qualityAudit.notice).includes('MedGemma'))
+    assert.equal(rSuccess.status, 200)
+    // Only 1 successful generation (first call 502 + fallback 200), zero debate/council calls afterwards
+    assert.equal(geminiCalls, 2)
+    const okBody: any = await rSuccess.json()
+    assert.equal(okBody.data.scenarios.length, 1)
+    assert.equal(okBody.data.qualityAudit.iterationsRun, 1)
+    assert.equal(okBody.data.qualityAudit.maxIterations, 1)
+    assert.equal(okBody.data.qualityAudit.scenarios[0].verdict, 'APPROVED')
   } finally {
     globalThis.fetch = realFetch
   }

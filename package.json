@@ -8,7 +8,6 @@
     "dev": "vite",
     "build": "vite build && node scripts/build-netlify-fn.mjs",
     "preview": "vite preview",
-    "start:api": "node --experimental-strip-types server/standalone.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --experimental-strip-types --test tests/core.test.ts",
     "test:ai": "node --experimental-strip-types --test tests/ai.test.ts"

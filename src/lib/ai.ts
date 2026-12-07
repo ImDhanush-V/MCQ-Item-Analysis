@@ -1,12 +1,6 @@
 import type { Analysis, ItemStat } from './stats.ts'
 import type { Level } from './types.ts'
 import { fmt, roundHalfUp, signed } from './format.ts'
-import {
-  getEffectiveAiEndpoint,
-  getSessionGeminiKey,
-  runBrowserItemRevise,
-  shouldAvoidRelativeProbe,
-} from './liveConnection.ts'
 export { plainSummary } from './summary.ts'
 
 export class AiError extends Error {}
@@ -77,106 +71,67 @@ export interface McqGenerationResult {
 }
 
 export async function fetchAiStatus(endpoint: string): Promise<AiStatus> {
-  const effective = getEffectiveAiEndpoint() || endpoint
-  if (shouldAvoidRelativeProbe(effective)) {
-    const hasSessionKey = Boolean(getSessionGeminiKey())
-    return {
-      ok: hasSessionKey,
-      configured: hasSessionKey,
-      model: hasSessionKey ? 'gemini-3.5-flash-lite (browser session)' : undefined,
-      provider: hasSessionKey ? 'gemini-direct' : 'static-no-backend',
-      itemAnalysis: {
-        configured: hasSessionKey,
-        model: hasSessionKey ? 'gemini-3.5-flash-lite (browser session)' : undefined,
-        provider: hasSessionKey ? 'gemini-direct' : 'static-no-backend',
-      },
-      mcqGeneration: {
-        configured: hasSessionKey,
-        model: hasSessionKey ? 'gemini-3.5-flash-lite (browser session)' : undefined,
-        provider: hasSessionKey ? 'gemini-direct' : 'static-no-backend',
-      },
-    }
+  if (typeof window !== 'undefined' && window.location.hostname.endsWith('github.io') && endpoint === '/api/ai') {
+    return { ok: false, configured: false }
   }
   try {
-    const r = await fetch(effective, { method: 'GET', signal: AbortSignal.timeout(5000) })
+    const r = await fetch(endpoint, { method: 'GET', signal: AbortSignal.timeout(5000) })
     const ctype = r.headers.get('content-type') || ''
     if (!r.ok || !ctype.includes('application/json')) return { ok: false, configured: false }
     const j = await r.json()
-    const serverConfigured = Boolean(j?.configured)
-    const sessionFallback = Boolean(getSessionGeminiKey())
     return {
       ok: Boolean(j?.ok),
-      configured: serverConfigured || sessionFallback,
+      configured: Boolean(j?.configured),
       model: typeof j?.model === 'string' ? j.model : undefined,
       provider: typeof j?.provider === 'string' ? j.provider : undefined,
-      itemAnalysis: {
-        configured: Boolean(j?.itemAnalysis?.configured) || sessionFallback,
-        model: j?.itemAnalysis?.model,
-        provider: j?.itemAnalysis?.provider,
-      },
-      mcqGeneration: {
-        configured: Boolean(j?.mcqGeneration?.configured) || sessionFallback,
-        model: j?.mcqGeneration?.model,
-        provider: j?.mcqGeneration?.provider,
-      },
+      itemAnalysis: j?.itemAnalysis,
+      mcqGeneration: j?.mcqGeneration,
       textbooks: Array.isArray(j?.textbooks) ? j.textbooks : undefined,
     }
   } catch {
-    const sessionFallback = Boolean(getSessionGeminiKey())
-    return {
-      ok: sessionFallback,
-      configured: sessionFallback,
-      itemAnalysis: { configured: sessionFallback },
-      mcqGeneration: { configured: sessionFallback },
-    }
+    return { ok: false, configured: false }
   }
 }
 
 async function postAi<T>(endpoint: string, task: 'revise' | 'generate_mcq', payload: unknown): Promise<{ data: T; model?: string }> {
-  const effective = getEffectiveAiEndpoint() || endpoint
-  const sessionKey = getSessionGeminiKey()
-  if (task === 'revise' && shouldAvoidRelativeProbe(effective)) {
-    if (!sessionKey) {
-      throw new AiError('Connect your Gemini session API key or backend URL above to suggest new questions on the live site.')
+  let lastError = 'Could not reach /api/ai.'
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let r: Response
+    try {
+      r = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ task, payload }),
+        signal: AbortSignal.timeout(45_000),
+      })
+    } catch {
+      if (attempt === 0) {
+        await new Promise((res) => setTimeout(res, 400))
+        continue
+      }
+      throw new AiError('Could not reach /api/ai. Make sure npm run dev or your hosted backend is running.')
     }
-    return runBrowserItemRevise(sessionKey, payload) as Promise<{ data: T; model?: string }>
-  }
 
-  let r: Response
-  try {
-    r = await fetch(effective, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ task, payload }),
-      signal: AbortSignal.timeout(45_000),
-    })
-  } catch {
-    if (task === 'revise' && sessionKey) {
-      return runBrowserItemRevise(sessionKey, payload) as Promise<{ data: T; model?: string }>
+    let j: any = null
+    try {
+      j = await r.json()
+    } catch {
+      /* handled below */
     }
-    throw new AiError('Could not reach the AI endpoint (/api/ai). Make sure npm run dev or the backend Worker is running.')
-  }
-  let j: any = null
-  try {
-    j = await r.json()
-  } catch {
-    /* handled below */
-  }
-  if (!r.ok || !j?.data) {
-    if (task === 'revise' && sessionKey && (r.status === 503 || r.status === 404)) {
-      return runBrowserItemRevise(sessionKey, payload) as Promise<{ data: T; model?: string }>
+    if (r.ok && j?.data) {
+      return { data: j.data as T, model: typeof j.model === 'string' ? j.model : undefined }
+    }
+    if ([502, 503, 504].includes(r.status) && attempt === 0) {
+      lastError = j?.error || `AI request failed (${r.status}).`
+      await new Promise((res) => setTimeout(res, 400))
+      continue
     }
     if (r.status === 404 && !j?.error) {
-      const isGhPages = typeof window !== 'undefined' && window.location.hostname.endsWith('github.io')
-      throw new AiError(
-        isGhPages
-          ? 'GitHub Pages hosts static files only (no /api/ai server, HTTP 404). Open locally with `npm run dev` at http://localhost:5173/ or set VITE_AI_ENDPOINT to your deployed backend.'
-          : 'AI API endpoint (/api/ai) returned HTTP 404. Launch with `npm run dev` (or configure Netlify /api/ai proxy).',
-      )
+      throw new AiError('AI API endpoint (/api/ai) returned HTTP 404. Ensure Netlify Functions or `npm run dev` is active.')
     }
     throw new AiError(j?.error || `AI request failed (${r.status}).`)
   }
-  return { data: j.data as T, model: typeof j.model === 'string' ? j.model : undefined }
+  throw new AiError(lastError)
 }
 
 /** Extract the key psychometric and content details of one analysed item component. */

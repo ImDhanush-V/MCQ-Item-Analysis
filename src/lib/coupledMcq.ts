@@ -1,11 +1,5 @@
 import { site } from '../config.ts'
 import { AiError } from './ai.ts'
-import {
-  getEffectiveAiEndpoint,
-  getSessionGeminiKey,
-  runBrowserCoupledMcq,
-  shouldAvoidRelativeProbe,
-} from './liveConnection.ts'
 
 export interface CmTopic {
   code: string
@@ -56,10 +50,6 @@ export interface IterationHistoryEntry {
   stage: string
   generatorModel: string
   challengerModel: string
-  authorPosition?: string
-  peerChallenge?: string
-  distractorAuditNote?: string
-  consensusDecision?: string
   challengerSummary: string
   challengerDefects: string[]
   scenarios: ScenarioAuditSummary[]
@@ -81,16 +71,12 @@ export interface CoupledMcqOutput {
   qualityAudit?: {
     iterationsRun: number
     maxIterations: number
-    modelsUsed?: { drafter: string; challenger: string; arbiter?: string }
-    geminiQuotaExhausted?: boolean
+    modelsUsed?: { drafter: string; challenger?: string; arbiter?: string }
     notice?: string
     scenarios: ScenarioAuditSummary[]
     iterationHistory?: IterationHistoryEntry[]
   }
 }
-
-const COUPLED_RESPONSE_CACHE = new Map<string, { data: CoupledMcqOutput; model?: string; ts: number }>()
-const CACHE_TTL_MS = 5 * 60_000
 
 export async function generateCoupledCommunityMedicineMcqs(params: {
   topic: string
@@ -100,64 +86,50 @@ export async function generateCoupledCommunityMedicineMcqs(params: {
   level: string
   count: number
 }): Promise<{ data: CoupledMcqOutput; model?: string }> {
-  const effectiveEndpoint = getEffectiveAiEndpoint() || site.aiEndpoint
-  const sessionKey = getSessionGeminiKey()
-  const cacheKey = JSON.stringify([effectiveEndpoint, Boolean(sessionKey), params.topic, params.competencyCode, params.count])
-  const cached = COUPLED_RESPONSE_CACHE.get(cacheKey)
-  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
-    return { data: cached.data, model: cached.model }
-  }
-
-  if (shouldAvoidRelativeProbe(effectiveEndpoint)) {
-    if (!sessionKey) {
-      throw new AiError(
-        'This live site is hosted on static GitHub Pages without a connected AI backend URL yet. Use the "Connect Live AI" box on the left to enter a session Gemini API key or your deployed backend URL.',
-      )
+  let lastErr = 'Could not generate MCQs right now.'
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let r: Response
+    try {
+      r = await fetch(site.aiEndpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ task: 'coupled_cm_mcq', payload: params }),
+        signal: AbortSignal.timeout(90_000),
+      })
+    } catch (err) {
+      if (err instanceof Error && err.name === 'TimeoutError') {
+        throw new AiError('Generation took longer than expected. Please try again or pick 1–2 scenarios.')
+      }
+      if (attempt === 0) {
+        await new Promise((res) => setTimeout(res, 450))
+        continue
+      }
+      throw new AiError('Could not reach /api/ai. Make sure npm run dev (or your live host) is running.')
     }
-    const browserRes = await runBrowserCoupledMcq(sessionKey, params)
-    COUPLED_RESPONSE_CACHE.set(cacheKey, { ...browserRes, ts: Date.now() })
-    return browserRes
-  }
 
-  let r: Response
-  try {
-    r = await fetch(effectiveEndpoint, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ task: 'coupled_cm_mcq', payload: params }),
-      signal: AbortSignal.timeout(120_000),
-    })
-  } catch (err) {
-    if (err instanceof Error && err.name === 'TimeoutError') {
-      throw new AiError('Generation took longer than expected. Please try again or pick 1–2 questions.')
+    let j: any = null
+    try {
+      j = await r.json()
+    } catch {
+      /* handled below */
     }
-    throw new AiError('Could not reach /api/ai. Make sure npm run dev (or npm run preview) is running.')
-  }
-  let j: any = null
-  try {
-    j = await r.json()
-  } catch {
-    /* handled below */
-  }
-  if (!r.ok || !j?.data) {
-    if (sessionKey && (r.status === 503 || r.status === 404)) {
-      const browserRes = await runBrowserCoupledMcq(sessionKey, params)
-      COUPLED_RESPONSE_CACHE.set(cacheKey, { ...browserRes, ts: Date.now() })
-      return browserRes
+    if (r.ok && j?.data) {
+      return { data: j.data as CoupledMcqOutput, model: typeof j.model === 'string' ? j.model : undefined }
+    }
+
+    if ([502, 503, 504].includes(r.status) && attempt === 0) {
+      lastErr = j?.error || `Generation failed (HTTP ${r.status}).`
+      await new Promise((res) => setTimeout(res, 450))
+      continue
     }
     if (r.status === 404 && !j?.error) {
-      const isGhPages = typeof window !== 'undefined' && window.location.hostname.endsWith('github.io')
       throw new AiError(
-        isGhPages
-          ? 'GitHub Pages hosts static files only (no /api/ai server, HTTP 404). Enter a session Gemini API key in "Connect Live AI" or set VITE_AI_ENDPOINT.'
-          : 'AI API endpoint (/api/ai) returned HTTP 404. Connect a session key or custom backend URL in "Connect Live AI".',
+        'AI API endpoint (/api/ai) returned HTTP 404. Ensure Netlify Functions or `npm run dev` is active.',
       )
     }
     throw new AiError(j?.error || `Generation failed (HTTP ${r.status}).`)
   }
-  const result = { data: j.data as CoupledMcqOutput, model: typeof j.model === 'string' ? j.model : undefined }
-  COUPLED_RESPONSE_CACHE.set(cacheKey, { ...result, ts: Date.now() })
-  return result
+  throw new AiError(lastErr)
 }
 
 /** Formats output strictly following docs/Output template for MCQs'.pdf */
