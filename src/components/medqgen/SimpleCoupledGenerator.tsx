@@ -11,7 +11,6 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
-  HeartPulse,
   History,
   Layers,
   MessageSquarePlus,
@@ -300,35 +299,21 @@ export function SimpleCoupledGenerator() {
   }, [run, quizAnswers])
 
   return (
-    <section className="relative w-full overflow-x-clip px-4 py-5 sm:px-6 sm:py-7">
+    <section className="relative w-full overflow-x-clip px-4 py-3 sm:px-6 sm:py-5">
       {/* Trending Subtle Mesh Spotlight */}
       <div className="pointer-events-none absolute inset-x-0 -top-28 -z-10 flex justify-center overflow-hidden print:hidden">
         <div className="h-80 w-[56rem] rounded-full bg-gradient-to-r from-primary/15 via-teal-400/15 to-sky-400/15 blur-3xl" />
       </div>
 
-      {/* 1. One-Page Landing Hero + Gradient-Framed Community Medicine Form */}
+      {/* 1. Zero-Scroll Single-Viewport Gradient-Framed Form */}
       {run.kind !== 'done' && (
         <motion.div
           key="composer"
-          initial={{ opacity: 0, y: 12 }}
+          initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-          className="mx-auto flex w-full max-w-[660px] flex-col gap-5"
+          transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+          className="mx-auto flex w-full max-w-[660px] flex-col"
         >
-          {/* Website Top Landing Hero with Community Medicine Touch (fits cleanly in one page) */}
-          <div className="flex flex-col items-center text-center">
-            <div className="mb-2.5 inline-flex items-center gap-2 rounded-full border border-teal-200/80 bg-white/90 px-3.5 py-1 text-[11px] font-bold tracking-wide text-primary shadow-sm backdrop-blur">
-              <HeartPulse className="size-3.5 text-teal-600" aria-hidden="true" />
-              <span>NMC CBME Studio · Community Medicine</span>
-            </div>
-
-            <h1 className="bg-gradient-to-r from-slate-900 via-primary to-teal-700 bg-clip-text text-2xl font-extrabold tracking-tight text-transparent sm:text-3xl">
-              Generate Coupled MCQs
-            </h1>
-            <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-slate-600 sm:text-sm">
-              Grounded strictly in Sunder Lal 8e textbook excerpts, verified across 15 assessment rules.
-            </p>
-          </div>
 
           {run.kind === 'loading' ? (
             <motion.div
