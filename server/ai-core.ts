@@ -338,6 +338,7 @@ async function invokeConfiguredModel(
   activeCfg: ReturnType<typeof resolveModuleConfig>,
   env: Env,
   prompt: PromptSpec,
+  validate?: (parsed: any) => boolean,
 ): Promise<ModelCallResult> {
   if (activeCfg.isCustomOpenAI) {
     const baseUrl = env.AI_BASE_URL?.trim() || 'https://api.openai.com/v1'
@@ -391,7 +392,13 @@ async function invokeConfiguredModel(
         continue
       }
       try {
-        return { ok: true, data: parseJsonSafely(rawText), model }
+        const parsed = parseJsonSafely(rawText)
+        if (validate && !validate(parsed)) {
+          lastStatus = 502
+          lastMessage = 'Gemini returned an incomplete response.'
+          continue
+        }
+        return { ok: true, data: parsed, model }
       } catch {
         lastStatus = 502
         lastMessage = 'Gemini returned malformed JSON.'
@@ -479,7 +486,11 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
   }
 
   try {
-    const firstRes = await invokeConfiguredModel(activeCfg, env, prompt)
+    const validate =
+      task === 'coupled_cm_mcq'
+        ? (parsed: any) => Array.isArray(parsed?.scenarios) && parsed.scenarios.length > 0 && Boolean(parsed.scenarios[0]?.scenario)
+        : undefined
+    const firstRes = await invokeConfiguredModel(activeCfg, env, prompt, validate)
     if (!firstRes.ok) return json({ error: firstRes.error }, firstRes.status, cors)
 
     if (task === 'coupled_cm_mcq' && Array.isArray(firstRes.data?.scenarios)) {
