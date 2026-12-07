@@ -2,6 +2,7 @@
 // Holds AI keys from .env on the server side so secrets never reach the browser.
 // Never sends student IDs or names — only item-level statistics, competencies, and grounded textbook passages.
 
+import { randomInt } from 'node:crypto'
 import { getIndexedTextbookSummary, retrieveTextbookPassages, type RagPassage } from './rag.ts'
 import { auditCoupledScenarioDeterministic, type CoupledScenarioDraft, type ScenarioAuditReport } from './quality-audit.ts'
 import { listApprovedTrainingEntries, saveApprovedTrainingBatch } from './db.ts'
@@ -43,6 +44,7 @@ interface PromptSpec {
   system: string
   user: string
   maxTokens: number
+  temperature?: number
 }
 
 function sanitizeItem(raw: any) {
@@ -162,6 +164,28 @@ function buildGenerateMcqPrompt(p: any): PromptSpec {
   return { system, user, maxTokens: 2400 }
 }
 
+const SETTING_LENSES = [
+  'Primary Health Centre (PHC) outpatient clinic & sub-centre catchment',
+  'Rural block community field survey & household surveillance',
+  'Urban Health Centre (UHC) slum outreach camp',
+  'District hospital Integrated Disease Surveillance Programme (IDSP) unit',
+  'Anganwadi / school health & maternal-child screening camp',
+  'Community outbreak investigation & water-sanitation inspection',
+]
+
+function randomBalancedKeyPlan(count: number): string {
+  const letters = ['A', 'B', 'C', 'D']
+  return Array.from({ length: count }, (_, idx) => {
+    const pool = [...letters]
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = randomInt(i + 1)
+      ;[pool[i], pool[j]] = [pool[j], pool[i]]
+    }
+    const offset = randomInt(4)
+    return `${idx + 1}: i=${pool[offset]}, ii=${pool[(offset + 1) % 4]}`
+  }).join('; ')
+}
+
 function buildCoupledCommunityMedicinePrompt(p: any): { spec: PromptSpec; passages: RagPassage[] } {
   const topic = str(p?.topic, 260)
   const competencyCode = str(p?.competencyCode, 30)
@@ -173,54 +197,129 @@ function buildCoupledCommunityMedicinePrompt(p: any): { spec: PromptSpec; passag
     throw new Bad('Please select a Community Medicine topic and competency.')
   }
 
-  // Keep RAG context compact (2 concise excerpts) to minimize input tokens while keeping textbook citations accurate
-  const passages = retrieveTextbookPassages(topic, competencyDesc, 2)
-
-  // Balanced answer-key plan across A-D to avoid option-position bias
-  const letters = ['A', 'B', 'C', 'D']
-  const keyPairs = Array.from({ length: count }, (_, idx) => {
-    const k1 = letters[(idx * 3 + Math.floor(Math.random() * 4)) % 4]
-    const k2 = letters[(idx * 3 + 2 + Math.floor(Math.random() * 4)) % 4]
-    return `${idx + 1}: i=${k1}, ii=${k2}`
-  }).join('; ')
+  // Strictly retrieve 3 distinct textbook passages tied to topic + competency
+  const passages = retrieveTextbookPassages(topic, competencyDesc, 3)
+  const keyPairs = randomBalancedKeyPlan(count)
+  const startIdx = randomInt(SETTING_LENSES.length)
+  const variedSettings = Array.from(
+    { length: count },
+    (_, i) => `Scenario ${i + 1}: ${SETTING_LENSES[(startIdx + i) % SETTING_LENSES.length]}`,
+  ).join(' | ')
+  const randomSeed = randomInt(100_000, 999_999)
 
   const system = [
     'Expert in MBBS Community Medicine & GMER 2024 assessment.',
-    'Generate scenario-linked two-part (i & ii) single-best-answer MCQs at Application/Interpretation/Problem-solving level (no recall-only stems).',
-    'Each scenario: realistic 45-95 word public-health/clinical vignette. Parts i & ii must be independent (no cueing).',
-    'All 4 options (A-D) must be parallel, clinically plausible, and similar in word count (longest <= 1.5x shortest). Avoid NOT/EXCEPT, absolutes (always/never/only), and All/None of the above.',
-    'Follow the assigned answer key plan. Cite only provided/standard textbook references without inventing pages. Return valid JSON only.',
+    'STRICT TEXTBOOK GROUNDING: Generate coupled MCQs (Part i & ii) strictly anchored to the selected Topic, Competency, and provided Textbook Excerpts ONLY. Never introduce facts, guidelines, or unverified claims outside the textbook excerpts and competency.',
+    'Each scenario: realistic 45-95 word vignette at Application/Interpretation/Problem-solving level (no recall-only stems). Parts i & ii must be independent (no cueing).',
+    'All 4 options (A-D) must be homogeneous, clinically plausible, and balanced in word count (longest <= 1.5x shortest). Avoid NOT/EXCEPT, absolutes (always/never/only), and All/None of the above.',
+    'Follow the randomized Answer Key plan and vary clinical settings cleanly. Return valid JSON only.',
   ].join(' ')
 
   const ragBlock = passages.length > 0
-    ? `Reference excerpts:\n` +
-      passages.map((g, i) => `[${i + 1}] ${g.book_title} (${g.chapter}, p.${g.page_number}): ${g.content.slice(0, 320).replace(/\s+/g, ' ').trim()}`).join('\n')
-    : 'Reference: Sunder Lal / Park Textbook of Community Medicine (do not invent page numbers).'
+    ? `Textbook Excerpts (USE ONLY THESE REFERENCES):\n` +
+      passages
+        .map((g, i) => `[${i + 1}] ${g.book_title} (${g.chapter}, p.${g.page_number}): ${g.content.slice(0, 500).replace(/\s+/g, ' ').trim()}`)
+        .join('\n\n')
+    : 'Reference: Sunder Lal Textbook of Community Medicine 8e (do not invent page numbers).'
+
+  const defaultRef =
+    passages.length > 0
+      ? `${passages[0].book_title} (${passages[0].chapter}, p.${Array.from(new Set(passages.map((g) => g.page_number))).join(', ')})`
+      : 'Sunder Lal, Adarsh, Pankaj 8e (2023)'
 
   const user = [
     `Topic: ${topic}`,
     `Competency: ${competencyCode} — ${competencyDesc} (${domain || 'K'}/${level || 'KH'})`,
-    `Count: ${count} scenarios | Key plan: ${keyPairs}`,
+    `Count: ${count} scenarios | Key plan: ${keyPairs} | Freshness seed: #${randomSeed}`,
+    `Varied Settings: ${variedSettings}`,
     ragBlock,
     `JSON schema:
 {
   "topic": "${topic.replace(/"/g, '\\"')}",
   "competency": "${competencyCode} — ${competencyDesc.replace(/"/g, '\\"')}",
-  "specificLearningObjectives": ["SLO 1 (applied)", "SLO 2 (applied)"],
+  "specificLearningObjectives": ["SLO 1 strictly from textbook/competency", "SLO 2 strictly from textbook/competency"],
   "cognitiveLevel": "Interpretation and Problem-solving",
-  "referenceTextbook": "Exact textbook, chapter, and page (if retrieved)",
+  "referenceTextbook": "${defaultRef.replace(/"/g, '\\"')}",
   "scenarios": [
     {
       "number": 1,
-      "scenario": "45-95 word vignette supporting both i) and ii).",
-      "part1": { "leadIn": "Positive question i)", "options": { "A": "...", "B": "...", "C": "...", "D": "..." }, "correctOption": "A", "rationale": "1 concise sentence explaining why." },
-      "part2": { "leadIn": "Independent positive question ii)", "options": { "A": "...", "B": "...", "C": "...", "D": "..." }, "correctOption": "C", "rationale": "1 concise sentence explaining why." }
+      "scenario": "45-95 word vignette strictly grounded in textbook facts supporting both i) and ii).",
+      "textbookCitation": "Exact chapter & page from excerpts above",
+      "part1": { "leadIn": "Positive question i)", "options": { "A": "...", "B": "...", "C": "...", "D": "..." }, "correctOption": "A", "rationale": "1 concise textbook-grounded sentence explaining why." },
+      "part2": { "leadIn": "Independent positive question ii)", "options": { "A": "...", "B": "...", "C": "...", "D": "..." }, "correctOption": "C", "rationale": "1 concise textbook-grounded sentence explaining why." }
     }
   ]
 }`,
   ].join('\n\n')
 
-  return { spec: { system, user, maxTokens: Math.min(6000, Math.max(2400, 900 + count * 900)) }, passages }
+  return {
+    spec: {
+      system,
+      user,
+      maxTokens: Math.min(6000, Math.max(2400, 900 + count * 900)),
+      temperature: 0.55,
+    },
+    passages,
+  }
+}
+
+function buildSingleScenarioRevisionPrompt(
+  p: any,
+): { spec: PromptSpec; passages: RagPassage[] } {
+  const topic = str(p?.topic, 260)
+  const competencyCode = str(p?.competencyCode, 30)
+  const competencyDesc = str(p?.competencyDescription, 600)
+  const userFeedback = str(p?.userFeedback, 800)
+  const currentScenario = p?.currentScenario ?? {}
+  if (!competencyCode || !competencyDesc) {
+    throw new Bad('Missing competency details for regeneration.')
+  }
+  if (!userFeedback) {
+    throw new Bad('Please describe what you would like to change in this MCQ.')
+  }
+
+  const passages = retrieveTextbookPassages(topic, competencyDesc, 3, userFeedback)
+  const keyPlan = randomBalancedKeyPlan(1)
+  const ragBlock = passages.length > 0
+    ? `Textbook Excerpts (STRICT GROUNDING):\n` +
+      passages
+        .map((g, i) => `[${i + 1}] ${g.book_title} (${g.chapter}, p.${g.page_number}): ${g.content.slice(0, 500).replace(/\s+/g, ' ').trim()}`)
+        .join('\n\n')
+    : 'Reference: Sunder Lal Textbook of Community Medicine 8e.'
+
+  return {
+    spec: {
+      system: [
+        'Expert in MBBS Community Medicine & GMER 2024 assessment.',
+        'Revise or regenerate the coupled scenario MCQ strictly according to the professor/user instructions while maintaining strict alignment to the 15-Criterion Psychometric Quality Checklist.',
+        'STRICT TEXTBOOK GROUNDING: Use ONLY facts supported by the provided Textbook Excerpts, Topic, and Competency. Zero negative NOT/EXCEPT lead-ins, zero All/None options, balanced option lengths (<= 1.5x).',
+        'Return ONE JSON object with a "scenarios" array containing 1 revised scenario.',
+      ].join(' '),
+      user: [
+        `Topic: ${topic}`,
+        `Competency: ${competencyCode} — ${competencyDesc}`,
+        `User/Professor Change Request:\n<<<\n${userFeedback}\n>>>`,
+        `Previous Scenario Draft:\n${JSON.stringify(currentScenario)}`,
+        `Randomized Key Plan for regenerated scenario: ${keyPlan}`,
+        ragBlock,
+        `Return JSON:
+{
+  "scenarios": [
+    {
+      "number": ${Number(currentScenario?.number ?? 1) || 1},
+      "scenario": "Updated 45-95 word clinical vignette applying the requested changes.",
+      "textbookCitation": "Exact chapter & page from excerpts above",
+      "part1": { "leadIn": "Positive question i)", "options": { "A": "...", "B": "...", "C": "...", "D": "..." }, "correctOption": "A", "rationale": "1 concise textbook-grounded sentence." },
+      "part2": { "leadIn": "Independent positive question ii)", "options": { "A": "...", "B": "...", "C": "...", "D": "..." }, "correctOption": "C", "rationale": "1 concise textbook-grounded sentence." }
+    }
+  ]
+}`,
+      ].join('\n\n'),
+      maxTokens: 2200,
+      temperature: 0.45,
+    },
+    passages,
+  }
 }
 
 function buildGeminiQualityAuditPrompt(
@@ -243,9 +342,9 @@ function buildGeminiQualityAuditPrompt(
 
   return {
     system: [
-      'You are an MBBS Community Medicine Quality Auditor verifying coupled MCQs against the 15-Criterion Psychometric Quality Checklist.',
-      'Check: S1-S3 (authentic realistic scenario 45-95 words, self-contained), C1-C3 (application/problem-solving pathway, independent parts i & ii, zero forward-feeding), L1-L3 (Cover Test pass, positive phrasing with zero NOT/EXCEPT, single construct), O1-O6 (homogeneous options A-D, plausible clinical distractors, balanced word length <=1.5x, zero absolutes/vague terms/all-of-above/buzzwords).',
-      'Test every scenario and fix any weakness directly (preserving valid answer keys and accurate citations). Return valid JSON only.',
+      'You are an MBBS Community Medicine Quality Auditor verifying coupled MCQs against the 15-Criterion Psychometric Quality Checklist and strict textbook grounding.',
+      'Check: S1-S3 (authentic realistic scenario 45-95 words strictly from textbook excerpts/competency, self-contained), C1-C3 (application/problem-solving pathway, independent parts i & ii, zero forward-feeding), L1-L3 (Cover Test pass, positive phrasing with zero NOT/EXCEPT, single construct), O1-O6 (homogeneous options A-D, plausible clinical distractors, balanced word length <=1.5x, zero absolutes/vague terms/all-of-above/buzzwords).',
+      'Test every scenario and fix any weakness directly (preserving valid answer keys and exact textbook citations). Return valid JSON only.',
     ].join(' '),
     user: [
       `Draft Coupled MCQs:\n${JSON.stringify({
@@ -268,6 +367,7 @@ function buildGeminiQualityAuditPrompt(
       .filter(Boolean)
       .join('\n\n'),
     maxTokens: Math.min(6000, Math.max(2400, 900 + (currentOutput?.scenarios?.length ?? 2) * 900)),
+    temperature: 0.2,
   }
 }
 
@@ -300,7 +400,7 @@ async function callGeminiNative(apiKey: string, model: string, prompt: PromptSpe
       systemInstruction: { parts: [{ text: prompt.system }] },
       contents: [{ role: 'user', parts: [{ text: prompt.user }] }],
       generationConfig: {
-        temperature: 0.25,
+        temperature: prompt.temperature ?? 0.25,
         maxOutputTokens: prompt.maxTokens,
         responseMimeType: 'application/json',
       },
@@ -485,8 +585,20 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
   if (req.method === 'GET') {
     const reqUrl = new URL(req.url)
     if (reqUrl.searchParams.get('view') === 'approved') {
-      const saved = await listApprovedTrainingEntries(40)
+      const saved = await listApprovedTrainingEntries(50)
       return json(saved, 200, cors)
+    }
+    if (reqUrl.searchParams.get('view') === 'export_jsonl') {
+      const saved = await listApprovedTrainingEntries(500)
+      return new Response(saved.fullJsonl ? `${saved.fullJsonl}\n` : '', {
+        status: 200,
+        headers: {
+          'content-type': 'application/x-ndjson; charset=utf-8',
+          'content-disposition': 'attachment; filename="community_medicine_approved_training.jsonl"',
+          'cache-control': 'no-store',
+          ...cors,
+        },
+      })
     }
     return json({
       ok: true,
@@ -527,6 +639,7 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
         competencyCode: str(p.competencyCode, 40),
         competency: str(p.competency || p.output?.competency, 600),
         output: p.output,
+        scenarioIndex: typeof p.scenarioIndex === 'number' ? p.scenarioIndex : undefined,
         model: str(p.model || 'gemini', 120),
         reviewerNotes: str(p.reviewerNotes || '', 600),
       })
@@ -542,6 +655,10 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
       prompt = buildGenerateMcqPrompt(body.payload)
     } else if (task === 'coupled_cm_mcq') {
       const built = buildCoupledCommunityMedicinePrompt(body.payload)
+      prompt = built.spec
+      retrievedPassages = built.passages
+    } else if (task === 'regenerate_single_mcq') {
+      const built = buildSingleScenarioRevisionPrompt(body.payload)
       prompt = built.spec
       retrievedPassages = built.passages
     } else {
@@ -563,11 +680,40 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
     const startedAt = Date.now()
     const isServerless = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME)
     const validate =
-      task === 'coupled_cm_mcq'
+      task === 'coupled_cm_mcq' || task === 'regenerate_single_mcq'
         ? (parsed: any) => Array.isArray(parsed?.scenarios) && parsed.scenarios.length > 0 && Boolean(parsed.scenarios[0]?.scenario)
         : undefined
     const firstRes = await invokeConfiguredModel(activeCfg, env, prompt, validate)
     if (!firstRes.ok) return json({ error: firstRes.error }, firstRes.status, cors)
+
+    if (task === 'regenerate_single_mcq' && Array.isArray(firstRes.data?.scenarios)) {
+      let sc = firstRes.data.scenarios[0] as CoupledScenarioDraft
+      let audit = auditCoupledScenarioDeterministic(sc)
+      let modelUsed = firstRes.model
+      if (audit.verdict !== 'APPROVED' && (!isServerless || Date.now() - startedAt < 5_000)) {
+        const refPrompt = buildGeminiQualityAuditPrompt({ ...body.payload, scenarios: [sc] }, [audit], retrievedPassages)
+        const refRes = await invokeConfiguredModel(activeCfg, env, refPrompt, validate)
+        if (refRes.ok && Array.isArray(refRes.data?.scenarios) && refRes.data.scenarios[0]?.scenario) {
+          sc = refRes.data.scenarios[0] as CoupledScenarioDraft
+          modelUsed = refRes.model
+          const aiScores = refRes.data?.criterionScores && typeof refRes.data.criterionScores === 'object' ? refRes.data.criterionScores : undefined
+          audit = auditCoupledScenarioDeterministic(sc, aiScores)
+        }
+      }
+      return json({
+        data: {
+          scenario: sc,
+          audit,
+          retrievedPassages: retrievedPassages.map((p) => ({
+            bookTitle: p.book_title,
+            chapter: p.chapter,
+            pageNumber: p.page_number,
+            excerpt: p.content.slice(0, 320),
+          })),
+        },
+        model: modelUsed,
+      }, 200, cors)
+    }
 
     if (task === 'coupled_cm_mcq' && Array.isArray(firstRes.data?.scenarios)) {
       let currentData = firstRes.data

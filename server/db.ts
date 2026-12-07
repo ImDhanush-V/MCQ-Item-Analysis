@@ -61,91 +61,149 @@ async function getDb() {
   return dbPromise
 }
 
+function buildJsonlLine(params: {
+  topic: string
+  competencyCode: string
+  competency: string
+  qualityScore: number
+  criticalGatesPassed: number
+  iterationsRun: number
+  model: string
+  reviewerNotes: string
+  promptText: string
+  responseJson: string
+}): string {
+  return JSON.stringify({
+    messages: [
+      { role: 'user', content: params.promptText },
+      { role: 'assistant', content: params.responseJson },
+    ],
+    metadata: {
+      competency_code: params.competencyCode,
+      topic: params.topic,
+      competency: params.competency,
+      quality_score: params.qualityScore,
+      critical_gates_passed: params.criticalGatesPassed,
+      iterations_run: params.iterationsRun,
+      model: params.model,
+      reviewer_notes: params.reviewerNotes,
+      faculty_approved: true,
+    },
+  })
+}
+
 export async function saveApprovedTrainingBatch(input: {
   topic: string
   competencyCode: string
   competency: string
   output: any
+  scenarioIndex?: number
   model: string
   reviewerNotes?: string
-}): Promise<{ savedToDb: boolean; id?: number; totalSaved: number; jsonlLine: string; message?: string }> {
-  const scenarios = Array.isArray(input.output?.scenarios) ? input.output.scenarios : []
-  const audits = Array.isArray(input.output?.qualityAudit?.scenarios) ? input.output.qualityAudit.scenarios : []
-  const avgScore =
-    audits.length > 0
-      ? Number((audits.reduce((sum: number, s: any) => sum + Number(s?.totalScore ?? 0), 0) / audits.length).toFixed(1))
-      : 0
-  const minCritical =
-    audits.length > 0
-      ? Math.min(...audits.map((s: any) => Number(s?.criticalGatesPassed ?? 0)))
-      : 0
+}): Promise<{ savedToDb: boolean; id?: number; totalSaved: number; savedCount: number; jsonlLine: string; message?: string }> {
+  const allScenarios = Array.isArray(input.output?.scenarios) ? input.output.scenarios : []
+  const allAudits = Array.isArray(input.output?.qualityAudit?.scenarios) ? input.output.qualityAudit.scenarios : []
   const iterationsRun = Number(input.output?.qualityAudit?.iterationsRun ?? 1)
+  const reviewerNotes = (input.reviewerNotes ?? '').trim()
 
-  const promptText = [
-    `Generate ${scenarios.length} NMC CBME Community Medicine coupled MCQ scenario(s).`,
-    `Topic: ${input.topic}`,
-    `Competency: ${input.competency}`,
-  ].join('\n')
+  const indices =
+    typeof input.scenarioIndex === 'number' && input.scenarioIndex >= 0 && input.scenarioIndex < allScenarios.length
+      ? [input.scenarioIndex]
+      : allScenarios.map((_: unknown, idx: number) => idx)
 
-  const cleanResponse = {
-    topic: input.topic,
-    competency: input.competency,
-    specificLearningObjectives: input.output?.specificLearningObjectives ?? [],
-    cognitiveLevel: input.output?.cognitiveLevel ?? 'Interpretation and Problem-solving',
-    referenceTextbook: input.output?.referenceTextbook ?? '',
-    scenarios,
-  }
-  const responseJson = JSON.stringify(cleanResponse)
-  const jsonlLine = JSON.stringify({
-    messages: [
-      { role: 'user', content: promptText },
-      { role: 'assistant', content: responseJson },
-    ],
-    metadata: {
-      competency_code: input.competencyCode,
+  const records = indices.map((idx: number) => {
+    const sc = allScenarios[idx]
+    const audit = allAudits[idx]
+    const qualityScore = Number(audit?.totalScore ?? 0)
+    const criticalGatesPassed = Number(audit?.criticalGatesPassed ?? 0)
+
+    const promptText = [
+      'Generate 1 NMC CBME Community Medicine coupled MCQ scenario strictly grounded in the referenced textbook.',
+      `Topic: ${input.topic}`,
+      `Competency: ${input.competency}`,
+    ].join('\n')
+
+    const cleanResponse = {
       topic: input.topic,
-      quality_score: avgScore,
-      critical_gates_passed: minCritical,
-      iterations_run: iterationsRun,
-      model: input.model,
-      reviewer_notes: input.reviewerNotes ?? '',
-      faculty_approved: true,
-    },
+      competency: input.competency,
+      specificLearningObjectives: input.output?.specificLearningObjectives ?? [],
+      cognitiveLevel: input.output?.cognitiveLevel ?? 'Interpretation and Problem-solving',
+      referenceTextbook: sc?.textbookCitation || input.output?.referenceTextbook || '',
+      scenarios: [{ ...sc, number: 1 }],
+    }
+    const responseJson = JSON.stringify(cleanResponse)
+    return {
+      qualityScore,
+      criticalGatesPassed,
+      promptText,
+      responseJson,
+      jsonl: buildJsonlLine({
+        topic: input.topic,
+        competencyCode: input.competencyCode,
+        competency: input.competency,
+        qualityScore,
+        criticalGatesPassed,
+        iterationsRun,
+        model: input.model,
+        reviewerNotes,
+        promptText,
+        responseJson,
+      }),
+    }
   })
 
+  const jsonlLine = records.map((r) => r.jsonl).join('\n')
   const db = await getDb()
   if (!db) {
     return {
       savedToDb: false,
       totalSaved: 0,
+      savedCount: records.length,
       jsonlLine,
       message: 'SQLite database unavailable in this serverless environment; use Download Training JSONL to save locally.',
     }
   }
 
-  const stmt = db.prepare(`
+  const checkDup = db.prepare(
+    'SELECT id FROM approved_training_items WHERE competency_code = ? AND response_json = ? LIMIT 1',
+  )
+  const insertStmt = db.prepare(`
     INSERT INTO approved_training_items
       (topic, competency_code, competency, scenario_count, quality_score, critical_gates_passed, iterations_run, model, reviewer_notes, prompt_text, response_json)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
-  const info = stmt.run(
-    input.topic,
-    input.competencyCode,
-    input.competency,
-    scenarios.length,
-    avgScore,
-    minCritical,
-    iterationsRun,
-    input.model,
-    (input.reviewerNotes ?? '').trim(),
-    promptText,
-    responseJson,
-  )
+
+  let lastId = 0
+  let savedCount = 0
+  for (const rec of records) {
+    const existing = checkDup.get(input.competencyCode, rec.responseJson)
+    if (existing?.id) {
+      lastId = Number(existing.id)
+      continue
+    }
+    const info = insertStmt.run(
+      input.topic,
+      input.competencyCode,
+      input.competency,
+      1,
+      rec.qualityScore,
+      rec.criticalGatesPassed,
+      iterationsRun,
+      input.model,
+      reviewerNotes,
+      rec.promptText,
+      rec.responseJson,
+    )
+    lastId = Number(info?.lastInsertRowid ?? 0)
+    savedCount++
+  }
+
   const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM approved_training_items').get()
   return {
     savedToDb: true,
-    id: Number(info?.lastInsertRowid ?? 0),
-    totalSaved: Number(countRow?.cnt ?? 1),
+    id: lastId,
+    totalSaved: Number(countRow?.cnt ?? 0),
+    savedCount,
     jsonlLine,
   }
 }
@@ -154,9 +212,10 @@ export async function listApprovedTrainingEntries(limit = 30): Promise<{
   available: boolean
   total: number
   items: ApprovedTrainingEntry[]
+  fullJsonl: string
 }> {
   const db = await getDb()
-  if (!db) return { available: false, total: 0, items: [] }
+  if (!db) return { available: false, total: 0, items: [], fullJsonl: '' }
 
   const totalRow = db.prepare('SELECT COUNT(*) AS cnt FROM approved_training_items').get()
   const rows = db
@@ -169,11 +228,29 @@ export async function listApprovedTrainingEntries(limit = 30): Promise<{
        ORDER BY id DESC
        LIMIT ?`,
     )
-    .all(Math.max(1, Math.min(limit, 100)))
+    .all(Math.max(1, Math.min(limit, 500))) as ApprovedTrainingEntry[]
+
+  const fullJsonl = rows
+    .map((r) =>
+      buildJsonlLine({
+        topic: r.topic,
+        competencyCode: r.competencyCode,
+        competency: r.competency,
+        qualityScore: r.qualityScore,
+        criticalGatesPassed: r.criticalGatesPassed,
+        iterationsRun: r.iterationsRun,
+        model: r.model,
+        reviewerNotes: r.reviewerNotes,
+        promptText: r.promptText,
+        responseJson: r.responseJson,
+      }),
+    )
+    .join('\n')
 
   return {
     available: true,
     total: Number(totalRow?.cnt ?? 0),
-    items: rows as ApprovedTrainingEntry[],
+    items: rows,
+    fullJsonl,
   }
 }

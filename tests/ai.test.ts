@@ -382,6 +382,30 @@ test('coupled_cm_mcq uses single-call Gemini generation, retries transient 502 v
     assert.equal(okBody.data.qualityAudit.iterationsRun, 2)
     assert.equal(okBody.data.qualityAudit.iterationHistory.length, 2)
     assert.equal(okBody.data.qualityAudit.scenarios[0].verdict, 'APPROVED')
+
+    // 3) Single-MCQ regeneration applies user feedback + textbook grounding cleanly
+    const rRegen = await handleAi(
+      new Request('http://localhost/api/ai', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          task: 'regenerate_single_mcq',
+          payload: {
+            topic: 'Topic 7: Epidemiology',
+            competencyCode: 'CM7.5',
+            competencyDescription: 'Describe epidemiological study designs',
+            currentScenario: validScenarioPayload.scenarios[0],
+            userFeedback: 'Focus Part ii on calculating odds ratio in a rural PHC cluster.',
+          },
+        }),
+      }),
+      { MCQ_AI_API_KEY: 'gem-key' },
+    )
+    assert.equal(rRegen.status, 200)
+    const regenBody: any = await rRegen.json()
+    assert.ok(regenBody.data?.scenario?.scenario)
+    assert.ok(Array.isArray(regenBody.data?.retrievedPassages))
+    assert.equal(regenBody.data?.audit?.verdict, 'APPROVED')
   } finally {
     globalThis.fetch = realFetch
   }

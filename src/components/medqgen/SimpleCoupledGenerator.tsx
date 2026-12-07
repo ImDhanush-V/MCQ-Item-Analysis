@@ -14,9 +14,11 @@ import {
   EyeOff,
   FileSpreadsheet,
   History,
+  MessageSquarePlus,
   Printer,
   RefreshCw,
   RotateCcw,
+  Send,
   ShieldCheck,
   Sparkles,
   Stethoscope,
@@ -36,6 +38,7 @@ import {
   fetchApprovedTrainingList,
   formatCoupledOutputTemplate,
   generateCoupledCommunityMedicineMcqs,
+  regenerateSingleCoupledMcq,
   type CmCompetency,
   type CmTopic,
   type CoupledMcqOutput,
@@ -99,6 +102,13 @@ export function SimpleCoupledGenerator() {
     | { kind: 'error'; message: string }
   >({ kind: 'idle' })
   const [dbTotal, setDbTotal] = useState<number>(0)
+  const [approvedIndices, setApprovedIndices] = useState<
+    Record<number, { saving?: boolean; saved?: boolean; error?: string }>
+  >({})
+  const [editOpenIdx, setEditOpenIdx] = useState<number | null>(null)
+  const [editFeedback, setEditFeedback] = useState<Record<number, string>>({})
+  const [regeneratingIdx, setRegeneratingIdx] = useState<number | null>(null)
+  const [regenErrors, setRegenErrors] = useState<Record<number, string>>({})
 
   useEffect(() => {
     let alive = true
@@ -165,6 +175,11 @@ export function SimpleCoupledGenerator() {
     setShowQualityDetails(false)
     setApprovalState({ kind: 'idle' })
     setReviewerNotes('')
+    setApprovedIndices({})
+    setEditOpenIdx(null)
+    setEditFeedback({})
+    setRegeneratingIdx(null)
+    setRegenErrors({})
     try {
       const res = await generateCoupledCommunityMedicineMcqs({
         topic: selectedTopic.label,
@@ -195,6 +210,98 @@ export function SimpleCoupledGenerator() {
 
   const toggleStrike = (optKey: string) => {
     setStruckOptions((prev) => ({ ...prev, [optKey]: !prev[optKey] }))
+  }
+
+  const handleApproveScenario = async (idx: number) => {
+    if (run.kind !== 'done' || !selectedComp) return
+    setApprovedIndices((prev) => ({ ...prev, [idx]: { saving: true } }))
+    try {
+      const res = await approveCoupledMcqsForTraining({
+        topic: run.output.topic,
+        competencyCode: selectedComp.code,
+        competency: run.output.competency,
+        output: run.output,
+        scenarioIndex: idx,
+        model: run.model,
+        reviewerNotes,
+      })
+      if (res.savedToDb) setDbTotal(res.totalSaved)
+      setApprovedIndices((prev) => ({ ...prev, [idx]: { saved: true } }))
+    } catch (err) {
+      setApprovedIndices((prev) => ({
+        ...prev,
+        [idx]: { error: err instanceof Error ? err.message : 'Save failed.' },
+      }))
+    }
+  }
+
+  const handleRegenerateScenario = async (idx: number) => {
+    if (run.kind !== 'done' || !selectedComp) return
+    const feedback = (editFeedback[idx] ?? '').trim()
+    if (!feedback) {
+      setRegenErrors((prev) => ({ ...prev, [idx]: 'Please describe what you want changed in this MCQ.' }))
+      return
+    }
+    setRegeneratingIdx(idx)
+    setRegenErrors((prev) => ({ ...prev, [idx]: '' }))
+    try {
+      const res = await regenerateSingleCoupledMcq({
+        topic: run.output.topic,
+        competencyCode: selectedComp.code,
+        competencyDescription: selectedComp.description,
+        currentScenario: run.output.scenarios[idx],
+        userFeedback: feedback,
+      })
+
+      setRun((prev) => {
+        if (prev.kind !== 'done') return prev
+        const nextScenarios = prev.output.scenarios.map((item, sIdx) =>
+          sIdx === idx ? { ...res.scenario, number: idx + 1 } : item,
+        )
+        const prevAudits = prev.output.qualityAudit?.scenarios ?? []
+        const nextAudits =
+          res.audit && prevAudits.length > 0
+            ? prevAudits.map((a, sIdx) => (sIdx === idx ? res.audit! : a))
+            : prevAudits
+
+        return {
+          ...prev,
+          output: {
+            ...prev.output,
+            scenarios: nextScenarios,
+            retrievedPassages: res.retrievedPassages?.length ? res.retrievedPassages : prev.output.retrievedPassages,
+            qualityAudit: prev.output.qualityAudit
+              ? {
+                  ...prev.output.qualityAudit,
+                  scenarios: nextAudits,
+                }
+              : prev.output.qualityAudit,
+          },
+          model: res.model ?? prev.model,
+        }
+      })
+
+      setQuizAnswers((prev) => {
+        const next = { ...prev }
+        delete next[`${idx}-p1`]
+        delete next[`${idx}-p2`]
+        return next
+      })
+      setApprovedIndices((prev) => {
+        const next = { ...prev }
+        delete next[idx]
+        return next
+      })
+      setEditFeedback((prev) => ({ ...prev, [idx]: '' }))
+      setEditOpenIdx(null)
+    } catch (err) {
+      setRegenErrors((prev) => ({
+        ...prev,
+        [idx]: err instanceof Error ? err.message : 'Could not regenerate this MCQ.',
+      }))
+    } finally {
+      setRegeneratingIdx(null)
+    }
   }
 
   const copyFormatted = async () => {
@@ -633,9 +740,17 @@ export function SimpleCoupledGenerator() {
                   className="flex flex-col gap-5 rounded-2xl border border-slate-200/90 bg-slate-50/45 p-5 sm:p-6"
                 >
                   <div className="rounded-xl border-l-4 border-primary bg-white px-4 py-3.5 shadow-2xs">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-primary">
-                      Case Vignette {sc.number ?? idx + 1}
-                    </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-primary">
+                        Case Vignette {sc.number ?? idx + 1}
+                      </span>
+                      {sc.textbookCitation && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[10.5px] font-medium text-slate-600">
+                          <BookOpen className="size-3 text-primary" aria-hidden="true" />
+                          {sc.textbookCitation}
+                        </span>
+                      )}
+                    </div>
                     <p className="mt-1.5 text-[15.5px] font-medium leading-relaxed text-slate-900">
                       {sc.scenario}
                     </p>
@@ -777,6 +892,95 @@ export function SimpleCoupledGenerator() {
                       </div>
                     )
                   })}
+
+                  {/* Per-Scenario Approval & User Change Request Strip */}
+                  <div className="flex flex-col gap-2.5 border-t border-slate-200/80 pt-3.5 print:hidden">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {approvedIndices[idx]?.saved ? (
+                          <span className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-emerald-100 px-3 text-xs font-bold text-emerald-800">
+                            <CheckCircle2 className="size-3.5" />
+                            Approved &amp; Saved to DB
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={Boolean(approvedIndices[idx]?.saving) || regeneratingIdx === idx}
+                            onClick={() => void handleApproveScenario(idx)}
+                            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
+                          >
+                            <Check className="size-3.5" />
+                            {approvedIndices[idx]?.saving ? 'Saving…' : 'Approve & Save This MCQ'}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={regeneratingIdx === idx}
+                          onClick={() => setEditOpenIdx((curr) => (curr === idx ? null : idx))}
+                          className={cn(
+                            'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors',
+                            editOpenIdx === idx
+                              ? 'border-primary bg-primary/10 text-primary'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
+                          )}
+                        >
+                          <MessageSquarePlus className="size-3.5" />
+                          {editOpenIdx === idx ? 'Close Edit' : 'Suggest Change & Regenerate'}
+                        </button>
+                      </div>
+
+                      {run.output.qualityAudit?.scenarios?.[idx] && (
+                        <span className="text-[11px] font-semibold text-slate-500">
+                          Quality: {run.output.qualityAudit.scenarios[idx].totalScore}/30
+                        </span>
+                      )}
+                    </div>
+
+                    {approvedIndices[idx]?.error && (
+                      <p className="text-xs font-medium text-rose-700">{approvedIndices[idx]?.error}</p>
+                    )}
+
+                    <AnimatePresence initial={false}>
+                      {editOpenIdx === idx && (
+                        <motion.div
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: 'auto' }}
+                          exit={{ opacity: 0, height: 0 }}
+                          transition={{ duration: 0.18 }}
+                          className="overflow-hidden"
+                        >
+                          <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3 sm:flex-row sm:items-center">
+                            <input
+                              type="text"
+                              value={editFeedback[idx] ?? ''}
+                              onChange={(e) => setEditFeedback((prev) => ({ ...prev, [idx]: e.target.value }))}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault()
+                                  void handleRegenerateScenario(idx)
+                                }
+                              }}
+                              placeholder="How should we change this MCQ? (e.g., focus Part ii on incidence rate calculation, use urban clinic)"
+                              className="h-9 flex-1 rounded-lg border border-slate-200 bg-slate-50/70 px-3 text-xs text-slate-900 placeholder:text-slate-400 focus-visible:border-primary focus-visible:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/15"
+                            />
+                            <button
+                              type="button"
+                              disabled={regeneratingIdx === idx}
+                              onClick={() => void handleRegenerateScenario(idx)}
+                              className="inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-bold text-white transition-colors hover:bg-primary/90 disabled:opacity-60"
+                            >
+                              <Send className="size-3.5" />
+                              {regeneratingIdx === idx ? 'Regenerating…' : 'Regenerate MCQ'}
+                            </button>
+                          </div>
+                          {regenErrors[idx] && (
+                            <p className="mt-1.5 text-xs font-medium text-rose-700">{regenErrors[idx]}</p>
+                          )}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
                 </motion.article>
               ))}
 
@@ -940,9 +1144,21 @@ export function SimpleCoupledGenerator() {
                       </p>
                     </div>
                   </div>
-                  <Badge variant="secondary" size="sm">
-                    {dbTotal} saved in Training DB
-                  </Badge>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="secondary" size="sm">
+                      {dbTotal} saved in Training DB
+                    </Badge>
+                    {dbTotal > 0 && (
+                      <a
+                        href={`${site.aiEndpoint}?view=export_jsonl`}
+                        download="community_medicine_approved_training.jsonl"
+                        className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-primary hover:bg-slate-50"
+                      >
+                        <Download className="size-3" />
+                        Export Full DB (.jsonl)
+                      </a>
+                    )}
+                  </div>
                 </div>
 
                 {approvalState.kind === 'saved' ? (
@@ -997,7 +1213,14 @@ export function SimpleCoupledGenerator() {
                             model: run.model,
                             reviewerNotes,
                           })
-                          if (res.savedToDb) setDbTotal(res.totalSaved)
+                          if (res.savedToDb) {
+                            setDbTotal(res.totalSaved)
+                            const markAll: Record<number, { saved: boolean }> = {}
+                            run.output.scenarios.forEach((_, idx) => {
+                              markAll[idx] = { saved: true }
+                            })
+                            setApprovedIndices((prev) => ({ ...prev, ...markAll }))
+                          }
                           setApprovalState({
                             kind: 'saved',
                             savedToDb: res.savedToDb,

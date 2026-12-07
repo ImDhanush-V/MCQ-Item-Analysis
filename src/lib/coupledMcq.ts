@@ -31,6 +31,7 @@ export interface CoupledPart {
 export interface CoupledScenario {
   number: number
   scenario: string
+  textbookCitation?: string
   part1: CoupledPart
   part2: CoupledPart
 }
@@ -118,6 +119,7 @@ export function normalizeCoupledOutput(
   const scenarios: CoupledScenario[] = rawScenarios.map((sc: any, idx: number) => ({
     number: Number(sc?.number ?? idx + 1) || idx + 1,
     scenario: String(sc?.scenario ?? sc?.vignette ?? sc?.stem ?? '').trim(),
+    textbookCitation: sc?.textbookCitation ? String(sc.textbookCitation).trim() : undefined,
     part1: normalizePart(sc?.part1 ?? sc?.part_1 ?? sc?.i),
     part2: normalizePart(sc?.part2 ?? sc?.part_2 ?? sc?.ii),
   }))
@@ -199,14 +201,46 @@ export async function generateCoupledCommunityMedicineMcqs(params: {
   throw new AiError(lastErr)
 }
 
+export async function regenerateSingleCoupledMcq(params: {
+  topic: string
+  competencyCode: string
+  competencyDescription: string
+  currentScenario: CoupledScenario
+  userFeedback: string
+}): Promise<{
+  scenario: CoupledScenario
+  audit?: ScenarioAuditSummary
+  model?: string
+  retrievedPassages?: CoupledMcqOutput['retrievedPassages']
+}> {
+  const r = await fetch(site.aiEndpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ task: 'regenerate_single_mcq', payload: params }),
+    signal: AbortSignal.timeout(60_000),
+  })
+  const j = await r.json().catch(() => null)
+  if (!r.ok || !j?.data?.scenario) {
+    throw new AiError(j?.error || `Could not regenerate MCQ (HTTP ${r.status}).`)
+  }
+  const normalized = normalizeCoupledOutput({ scenarios: [j.data.scenario] })
+  return {
+    scenario: normalized.scenarios[0],
+    audit: j.data.audit as ScenarioAuditSummary | undefined,
+    model: typeof j.model === 'string' ? j.model : undefined,
+    retrievedPassages: j.data.retrievedPassages,
+  }
+}
+
 export async function approveCoupledMcqsForTraining(params: {
   topic: string
   competencyCode: string
   competency: string
   output: CoupledMcqOutput
+  scenarioIndex?: number
   model?: string
   reviewerNotes?: string
-}): Promise<{ savedToDb: boolean; id?: number; totalSaved: number; jsonlLine: string; message?: string }> {
+}): Promise<{ savedToDb: boolean; id?: number; totalSaved: number; savedCount: number; jsonlLine: string; message?: string }> {
   const r = await fetch(site.aiEndpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
