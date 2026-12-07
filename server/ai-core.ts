@@ -23,10 +23,9 @@ export interface Env {
 
 const MODEL_FALLBACKS = [
   'gemini-flash-lite-latest',
-  'gemini-3-flash-preview',
-  'gemini-flash-latest',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
+  'gemini-flash-latest',
 ]
 const MAX_BODY = 48_000
 const LETTERS = 'ABCDEFGH'
@@ -220,7 +219,7 @@ function buildCoupledCommunityMedicinePrompt(p: any): { spec: PromptSpec; passag
 }`,
   ].join('\n\n')
 
-  return { spec: { system, user, maxTokens: Math.min(2600, 750 + count * 420) }, passages }
+  return { spec: { system, user, maxTokens: Math.min(6000, Math.max(2400, 900 + count * 900)) }, passages }
 }
 
 function stripJsonFence(text: string): string {
@@ -229,7 +228,21 @@ function stripJsonFence(text: string): string {
   return fence ? fence[1].trim() : trimmed
 }
 
-async function callGeminiNative(apiKey: string, model: string, prompt: PromptSpec) {
+function parseJsonSafely(raw: string): any {
+  const clean = stripJsonFence(raw)
+  try {
+    return JSON.parse(clean)
+  } catch {
+    const start = clean.indexOf('{')
+    const end = clean.lastIndexOf('}')
+    if (start !== -1 && end > start) {
+      return JSON.parse(clean.slice(start, end + 1))
+    }
+    throw new Error('Malformed JSON')
+  }
+}
+
+async function callGeminiNative(apiKey: string, model: string, prompt: PromptSpec, timeoutMs = 25_000) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`
   const r = await fetch(url, {
     method: 'POST',
@@ -243,7 +256,7 @@ async function callGeminiNative(apiKey: string, model: string, prompt: PromptSpe
         responseMimeType: 'application/json',
       },
     }),
-    signal: AbortSignal.timeout(22_000),
+    signal: AbortSignal.timeout(timeoutMs),
   })
   return r
 }
@@ -347,6 +360,8 @@ async function invokeConfiguredModel(
     return { ok: true, data: JSON.parse(rawText), model: activeCfg.defaultModel }
   }
 
+  const isServerless = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME)
+  const startedAt = Date.now()
   const modelsToTry = activeCfg.requestedModel
     ? [activeCfg.requestedModel, ...MODEL_FALLBACKS.filter((m) => m !== activeCfg.requestedModel)]
     : MODEL_FALLBACKS
@@ -354,9 +369,12 @@ async function invokeConfiguredModel(
   let lastMessage = ''
 
   for (const model of modelsToTry) {
+    const remainingMs = isServerless ? Math.max(2500, 8800 - (Date.now() - startedAt)) : 25_000
+    if (isServerless && Date.now() - startedAt > 7800) break
+
     let r: Response
     try {
-      r = await callGeminiNative(activeCfg.apiKey, model, prompt)
+      r = await callGeminiNative(activeCfg.apiKey, model, prompt, remainingMs)
     } catch (err: any) {
       lastStatus = 504
       lastMessage = err?.message || 'Request timed out.'
@@ -373,7 +391,7 @@ async function invokeConfiguredModel(
         continue
       }
       try {
-        return { ok: true, data: JSON.parse(rawText), model }
+        return { ok: true, data: parseJsonSafely(rawText), model }
       } catch {
         lastStatus = 502
         lastMessage = 'Gemini returned malformed JSON.'
