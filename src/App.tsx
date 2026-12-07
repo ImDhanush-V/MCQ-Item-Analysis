@@ -51,7 +51,7 @@ function ModuleSkeleton() {
 
 export default function App() {
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50/70">
+    <div className="flex min-h-screen flex-col bg-[#f4f7fb] bg-[radial-gradient(ellipse_at_top,_rgba(29,78,216,0.08),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(13,148,136,0.08),_transparent_50%)]">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[80] focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-primary-foreground"

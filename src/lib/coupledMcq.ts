@@ -129,11 +129,11 @@ export function normalizeCoupledOutput(
     : []
 
   return {
-    topic: String(raw?.topic || fallback?.topic || 'Community Medicine'),
-    competency: String(
-      raw?.competency ||
-        (fallback?.competencyCode ? `${fallback.competencyCode} — ${fallback.competencyDescription ?? ''}` : ''),
-    ),
+    topic: String(fallback?.topic || raw?.topic || 'Community Medicine'),
+    competency:
+      fallback?.competencyCode && fallback?.competencyDescription
+        ? `${fallback.competencyCode} — ${fallback.competencyDescription}`
+        : String(raw?.competency || ''),
     specificLearningObjectives: slos,
     cognitiveLevel: String(raw?.cognitiveLevel || 'Interpretation and Problem-solving'),
     referenceTextbook: String(raw?.referenceTextbook || 'Sunder Lal, Adarsh, Pankaj 8e (2023)'),
@@ -229,55 +229,6 @@ export async function regenerateSingleCoupledMcq(params: {
     audit: j.data.audit as ScenarioAuditSummary | undefined,
     model: typeof j.model === 'string' ? j.model : undefined,
     retrievedPassages: j.data.retrievedPassages,
-  }
-}
-
-export async function approveCoupledMcqsForTraining(params: {
-  topic: string
-  competencyCode: string
-  competency: string
-  output: CoupledMcqOutput
-  scenarioIndex?: number
-  model?: string
-  reviewerNotes?: string
-}): Promise<{ savedToDb: boolean; id?: number; totalSaved: number; savedCount: number; jsonlLine: string; message?: string }> {
-  const r = await fetch(site.aiEndpoint, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ task: 'approve_mcq', payload: params }),
-    signal: AbortSignal.timeout(15_000),
-  })
-  const j = await r.json().catch(() => null)
-  if (!r.ok || !j) {
-    throw new AiError(j?.error || `Could not save approval (HTTP ${r.status}).`)
-  }
-  return j
-}
-
-export async function fetchApprovedTrainingList(): Promise<{
-  available: boolean
-  total: number
-  items: Array<{
-    id: number
-    topic: string
-    competencyCode: string
-    competency: string
-    scenarioCount: number
-    qualityScore: number
-    criticalGatesPassed: number
-    iterationsRun: number
-    model: string
-    promptText: string
-    responseJson: string
-    createdAt: string
-  }>
-}> {
-  try {
-    const r = await fetch(`${site.aiEndpoint}?view=approved`, { signal: AbortSignal.timeout(6_000) })
-    if (!r.ok) return { available: false, total: 0, items: [] }
-    return await r.json()
-  } catch {
-    return { available: false, total: 0, items: [] }
   }
 }
 

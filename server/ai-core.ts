@@ -5,7 +5,6 @@
 import { randomInt } from 'node:crypto'
 import { getIndexedTextbookSummary, retrieveTextbookPassages, type RagPassage } from './rag.ts'
 import { auditCoupledScenarioDeterministic, type CoupledScenarioDraft, type ScenarioAuditReport } from './quality-audit.ts'
-import { listApprovedTrainingEntries, saveApprovedTrainingBatch } from './db.ts'
 
 export interface Env {
   AI_API_KEY?: string
@@ -583,23 +582,6 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
   const mcqCfg = resolveModuleConfig(env, 'mcq_generation')
 
   if (req.method === 'GET') {
-    const reqUrl = new URL(req.url)
-    if (reqUrl.searchParams.get('view') === 'approved') {
-      const saved = await listApprovedTrainingEntries(50)
-      return json(saved, 200, cors)
-    }
-    if (reqUrl.searchParams.get('view') === 'export_jsonl') {
-      const saved = await listApprovedTrainingEntries(500)
-      return new Response(saved.fullJsonl ? `${saved.fullJsonl}\n` : '', {
-        status: 200,
-        headers: {
-          'content-type': 'application/x-ndjson; charset=utf-8',
-          'content-disposition': 'attachment; filename="community_medicine_approved_training.jsonl"',
-          'cache-control': 'no-store',
-          ...cors,
-        },
-      })
-    }
     return json({
       ok: true,
       configured: itemCfg.configured || mcqCfg.configured,
@@ -629,26 +611,6 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
     if (raw.length > MAX_BODY) return json({ error: 'The request was too large.' }, 413, cors)
     body = JSON.parse(raw)
     task = String(body?.task ?? '')
-    if (task === 'approve_mcq') {
-      const p = body?.payload ?? {}
-      if (!p?.competencyCode || !Array.isArray(p?.output?.scenarios) || p.output.scenarios.length === 0) {
-        throw new Bad('Cannot approve: missing competency or scenarios.')
-      }
-      const saved = await saveApprovedTrainingBatch({
-        topic: str(p.topic || p.output?.topic, 300),
-        competencyCode: str(p.competencyCode, 40),
-        competency: str(p.competency || p.output?.competency, 600),
-        output: p.output,
-        scenarioIndex: typeof p.scenarioIndex === 'number' ? p.scenarioIndex : undefined,
-        model: str(p.model || 'gemini', 120),
-        reviewerNotes: str(p.reviewerNotes || '', 600),
-      })
-      return json(saved, 200, cors)
-    }
-    if (task === 'list_approved') {
-      const saved = await listApprovedTrainingEntries(Number(body?.payload?.limit ?? 40))
-      return json(saved, 200, cors)
-    }
     if (task === 'revise') {
       prompt = buildRevisePrompt(body.payload)
     } else if (task === 'generate_mcq') {
