@@ -9,6 +9,7 @@ export interface ModuleAiStatus {
   configured: boolean
   model?: string
   provider?: string
+  passcodeRequired?: boolean
 }
 
 export interface AiStatus {
@@ -68,6 +69,31 @@ export interface GeneratedMcq {
 export interface McqGenerationResult {
   extractedSummary: string
   mcqs: GeneratedMcq[]
+}
+
+export async function verifyAnalysisPasscode(
+  endpoint: string,
+  passcode: string,
+): Promise<{ unlocked: boolean; passcodeRequired: boolean; error?: string }> {
+  try {
+    const r = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ task: 'verify_analysis_access', payload: { passcode } }),
+      signal: AbortSignal.timeout(10_000),
+    })
+    const j = await r.json().catch(() => null)
+    if (r.ok && j?.unlocked) {
+      return { unlocked: true, passcodeRequired: Boolean(j.passcodeRequired) }
+    }
+    return {
+      unlocked: false,
+      passcodeRequired: true,
+      error: j?.error || 'Incorrect passcode.',
+    }
+  } catch {
+    return { unlocked: false, passcodeRequired: true, error: 'Could not verify passcode.' }
+  }
 }
 
 export async function fetchAiStatus(endpoint: string): Promise<AiStatus> {

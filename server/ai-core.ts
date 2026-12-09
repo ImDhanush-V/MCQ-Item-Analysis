@@ -2,7 +2,7 @@
 // Holds AI keys from .env on the server side so secrets never reach the browser.
 // Never sends student IDs or names — only item-level statistics, competencies, and grounded textbook passages.
 
-import { randomInt } from 'node:crypto'
+import { createHash, randomInt, timingSafeEqual } from 'node:crypto'
 import { getIndexedTextbookSummary, retrieveTextbookPassages, type RagPassage } from './rag.ts'
 import { auditCoupledScenarioDeterministic, type CoupledScenarioDraft, type ScenarioAuditReport } from './quality-audit.ts'
 
@@ -10,6 +10,7 @@ export interface Env {
   AI_API_KEY?: string
   ITEM_ANALYSIS_AI_API_KEY?: string
   ITEM_ANALYSIS_AI_MODEL?: string
+  ITEM_ANALYSIS_PASSCODE?: string
   MCQ_AI_API_KEY?: string
   MCQ_AI_MODEL?: string
   GEMINI_API_KEY?: string
@@ -591,6 +592,7 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
         configured: itemCfg.configured,
         model: itemCfg.defaultModel,
         provider: itemCfg.provider,
+        passcodeRequired: Boolean(env.ITEM_ANALYSIS_PASSCODE?.trim()),
       },
       mcqGeneration: {
         configured: mcqCfg.configured,
@@ -611,6 +613,19 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
     if (raw.length > MAX_BODY) return json({ error: 'The request was too large.' }, 413, cors)
     body = JSON.parse(raw)
     task = String(body?.task ?? '')
+    if (task === 'verify_analysis_access') {
+      const expected = (env.ITEM_ANALYSIS_PASSCODE ?? '').trim()
+      if (!expected) {
+        return json({ ok: true, unlocked: true, passcodeRequired: false }, 200, cors)
+      }
+      const supplied = str(body?.payload?.passcode, 200)
+      const hExpected = createHash('sha256').update(expected).digest()
+      const hSupplied = createHash('sha256').update(supplied).digest()
+      if (!timingSafeEqual(hExpected, hSupplied)) {
+        return json({ ok: false, error: 'Incorrect passcode for Item Analysis.' }, 401, cors)
+      }
+      return json({ ok: true, unlocked: true, passcodeRequired: true }, 200, cors)
+    }
     if (task === 'revise') {
       prompt = buildRevisePrompt(body.payload)
     } else if (task === 'generate_mcq') {

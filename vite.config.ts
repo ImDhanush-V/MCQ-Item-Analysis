@@ -29,6 +29,7 @@ function localAiMiddleware(env: Record<string, string>): Connect.NextHandleFunct
           AI_API_KEY: env.AI_API_KEY || process.env.AI_API_KEY,
           ITEM_ANALYSIS_AI_API_KEY: env.ITEM_ANALYSIS_AI_API_KEY || process.env.ITEM_ANALYSIS_AI_API_KEY,
           ITEM_ANALYSIS_AI_MODEL: env.ITEM_ANALYSIS_AI_MODEL || process.env.ITEM_ANALYSIS_AI_MODEL,
+          ITEM_ANALYSIS_PASSCODE: env.ITEM_ANALYSIS_PASSCODE || process.env.ITEM_ANALYSIS_PASSCODE,
           MCQ_AI_API_KEY: env.MCQ_AI_API_KEY || process.env.MCQ_AI_API_KEY,
           MCQ_AI_MODEL: env.MCQ_AI_MODEL || process.env.MCQ_AI_MODEL,
           GEMINI_API_KEY: env.GEMINI_API_KEY || process.env.GEMINI_API_KEY,

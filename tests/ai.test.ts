@@ -131,6 +131,34 @@ test('handleAi GET reports dual-key isolation and POST enforces separate keys', 
     }),
   }), { AI_API_KEY: 'item-only-key' })
   assert.equal(postCoupledMissingKey.status, 503)
+
+  // Private Item Analysis passcode gate
+  const getWithPasscode = await handleAi(new Request('http://localhost/api/ai', { method: 'GET' }), {
+    ITEM_ANALYSIS_PASSCODE: 'secret-123',
+  })
+  const jPass: any = await getWithPasscode.json()
+  assert.equal(jPass.itemAnalysis.passcodeRequired, true)
+  assert.ok(!JSON.stringify(jPass).includes('secret-123'))
+
+  const wrongPass = await handleAi(
+    new Request('http://localhost/api/ai', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ task: 'verify_analysis_access', payload: { passcode: 'wrong' } }),
+    }),
+    { ITEM_ANALYSIS_PASSCODE: 'secret-123' },
+  )
+  assert.equal(wrongPass.status, 401)
+
+  const rightPass = await handleAi(
+    new Request('http://localhost/api/ai', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ task: 'verify_analysis_access', payload: { passcode: 'secret-123' } }),
+    }),
+    { ITEM_ANALYSIS_PASSCODE: 'secret-123' },
+  )
+  assert.equal(rightPass.status, 200)
 })
 
 test('formatCoupledOutputTemplate matches Output template for MCQs format', () => {
