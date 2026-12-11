@@ -7,6 +7,7 @@ export default async (req: Request): Promise<Response> => {
     ITEM_ANALYSIS_AI_MODEL: process.env.ITEM_ANALYSIS_AI_MODEL,
     ITEM_ANALYSIS_PASSCODE: process.env.ITEM_ANALYSIS_PASSCODE,
     MCQ_AI_API_KEY: process.env.MCQ_AI_API_KEY,
+    MCQ_AI_API_KEYS: process.env.MCQ_AI_API_KEYS,
     MCQ_AI_MODEL: process.env.MCQ_AI_MODEL,
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
     MODEL_PROVIDER: process.env.MODEL_PROVIDER,

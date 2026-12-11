@@ -12,6 +12,7 @@ export interface Env {
   ITEM_ANALYSIS_AI_MODEL?: string
   ITEM_ANALYSIS_PASSCODE?: string
   MCQ_AI_API_KEY?: string
+  MCQ_AI_API_KEYS?: string
   MCQ_AI_MODEL?: string
   GEMINI_API_KEY?: string
   MODEL_PROVIDER?: string
@@ -211,7 +212,7 @@ function buildCoupledCommunityMedicinePrompt(p: any): { spec: PromptSpec; passag
     'Expert in MBBS Community Medicine & GMER 2024 assessment.',
     'STRICT TEXTBOOK GROUNDING: Generate coupled MCQs (Part i & ii) strictly anchored to the selected Topic, Competency, and provided Textbook Excerpts ONLY. Never introduce facts, guidelines, or unverified claims outside the textbook excerpts and competency.',
     'Each scenario: realistic 45-95 word vignette at Application/Interpretation/Problem-solving level (no recall-only stems). Parts i & ii must be independent (no cueing).',
-    'All 4 options (A-D) must be homogeneous, clinically plausible, and balanced in word count (longest <= 1.5x shortest). Avoid NOT/EXCEPT, absolutes (always/never/only), and All/None of the above.',
+    'STRICT DISTRACTOR STANDARD: All 4 options (A-D) must be plausible, realistic Community Medicine / public health concepts of equal word length (longest <= 1.4x shortest) and parallel grammar. NEVER write absurd, punitive, or throwaway distractors (banned words: exclusively, solely, completely, purely, entirely, always, never, abolishing, suspending, penalty, all/none of the above, NOT/EXCEPT).',
     'Follow the randomized Answer Key plan and vary clinical settings cleanly. Return valid JSON only.',
   ].join(' ')
 
@@ -448,9 +449,22 @@ const json = (data: unknown, status: number, extra: Record<string, string>) =>
   })
 
 function resolveModuleConfig(env: Env, moduleName: 'item_analysis' | 'mcq_generation') {
-  const rawKey = moduleName === 'item_analysis'
-    ? (env.ITEM_ANALYSIS_AI_API_KEY || env.AI_API_KEY || '').trim()
-    : (env.MCQ_AI_API_KEY || env.GEMINI_API_KEY || env.MODEL_API_KEY || '').trim()
+  const poolRaw =
+    moduleName === 'mcq_generation'
+      ? [env.MCQ_AI_API_KEYS, env.MCQ_AI_API_KEY, env.GEMINI_API_KEY, env.MODEL_API_KEY]
+          .filter(Boolean)
+          .join(',')
+      : [env.ITEM_ANALYSIS_AI_API_KEY, env.AI_API_KEY].filter(Boolean).join(',')
+
+  const apiKeys = Array.from(
+    new Set(
+      poolRaw
+        .split(/[\s,;]+/)
+        .map((k) => k.trim())
+        .filter(Boolean),
+    ),
+  )
+  const rawKey = apiKeys[0] ?? ''
 
   const isCustomOpenAI = Boolean(env.AI_BASE_URL?.trim()) || rawKey.startsWith('sk-')
   const requestedModel = moduleName === 'item_analysis'
@@ -460,7 +474,8 @@ function resolveModuleConfig(env: Env, moduleName: 'item_analysis' | 'mcq_genera
   const defaultModel = requestedModel || (isCustomOpenAI ? 'gpt-4o-mini' : MODEL_FALLBACKS[0])
   return {
     apiKey: rawKey,
-    configured: Boolean(rawKey),
+    apiKeys,
+    configured: apiKeys.length > 0,
     isCustomOpenAI,
     requestedModel,
     defaultModel,
@@ -517,59 +532,68 @@ async function invokeConfiguredModel(
     : MODEL_FALLBACKS
   let lastStatus = 500
   let lastMessage = ''
+  let sawQuotaExhausted = false
 
-  for (const model of modelsToTry) {
-    const remainingMs = isServerless ? Math.max(2500, 8800 - (Date.now() - startedAt)) : 25_000
-    if (isServerless && Date.now() - startedAt > 7800) break
+  for (const key of activeCfg.apiKeys) {
+    for (const model of modelsToTry) {
+      const remainingMs = isServerless ? Math.max(2500, 9000 - (Date.now() - startedAt)) : 25_000
+      if (isServerless && Date.now() - startedAt > 8200) break
 
-    let r: Response
-    try {
-      r = await callGeminiNative(activeCfg.apiKey, model, prompt, remainingMs)
-    } catch (err: any) {
-      lastStatus = 504
-      lastMessage = err?.message || 'Request timed out.'
-      continue
-    }
-
-    if (r.ok) {
-      const payload: any = await r.json()
-      const parts = payload?.candidates?.[0]?.content?.parts
-      const rawText = stripJsonFence(Array.isArray(parts) ? parts.map((pt: any) => pt?.text ?? '').join('') : '')
-      if (!rawText) {
-        lastStatus = 502
-        lastMessage = 'Gemini returned an empty response.'
+      let r: Response
+      try {
+        r = await callGeminiNative(key, model, prompt, remainingMs)
+      } catch (err: any) {
+        lastStatus = 504
+        lastMessage = err?.message || 'Request timed out.'
         continue
       }
-      try {
-        const parsed = parseJsonSafely(rawText)
-        if (validate && !validate(parsed)) {
+
+      if (r.ok) {
+        const payload: any = await r.json()
+        const parts = payload?.candidates?.[0]?.content?.parts
+        const rawText = stripJsonFence(Array.isArray(parts) ? parts.map((pt: any) => pt?.text ?? '').join('') : '')
+        if (!rawText) {
           lastStatus = 502
-          lastMessage = 'Gemini returned an incomplete response.'
+          lastMessage = 'Gemini returned an empty response.'
           continue
         }
-        return { ok: true, data: parsed, model }
-      } catch {
-        lastStatus = 502
-        lastMessage = 'Gemini returned malformed JSON.'
-        continue
+        try {
+          const parsed = parseJsonSafely(rawText)
+          if (validate && !validate(parsed)) {
+            lastStatus = 502
+            lastMessage = 'Gemini returned an incomplete response.'
+            continue
+          }
+          return { ok: true, data: parsed, model }
+        } catch {
+          lastStatus = 502
+          lastMessage = 'Gemini returned malformed JSON.'
+          continue
+        }
       }
-    }
 
-    lastStatus = r.status
-    const errText = await r.text().catch(() => '')
-    lastMessage = errText.slice(0, 240)
-    try { lastMessage = JSON.parse(errText)?.error?.message || lastMessage } catch { /* ignore */ }
+      lastStatus = r.status
+      const errText = await r.text().catch(() => '')
+      lastMessage = errText.slice(0, 240)
+      try { lastMessage = JSON.parse(errText)?.error?.message || lastMessage } catch { /* ignore */ }
 
-    if (isGeminiQuotaError(r.status, lastMessage)) {
-      return {
-        ok: false,
-        status: 429,
-        quotaExhausted: true,
-        error: `Gemini API tokens/quota are exhausted (HTTP ${r.status}). Stopped accessing Gemini immediately${lastMessage ? `: ${lastMessage}` : '.'}`,
+      if (isGeminiQuotaError(r.status, lastMessage)) {
+        sawQuotaExhausted = true
+        // Rotate immediately to the next configured key (if any); never retry the exhausted key.
+        break
       }
-    }
 
-    if (![404, 500, 502, 503].includes(r.status)) break
+      if (![404, 500, 502, 503].includes(r.status)) break
+    }
+  }
+
+  if (sawQuotaExhausted) {
+    return {
+      ok: false,
+      status: 429,
+      quotaExhausted: true,
+      error: `Gemini API tokens/quota are exhausted (HTTP 429). Stopped accessing Gemini immediately${lastMessage ? `: ${lastMessage}` : '.'}`,
+    }
   }
 
   return { ok: false, status: 502, error: `Gemini API error (${lastStatus})${lastMessage ? `: ${lastMessage}` : '.'}` }
@@ -722,11 +746,12 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
       const maxIterations = isServerless ? 2 : 3
       let verifierModelName = 'Deterministic 15-Rule Validator'
 
-      // Iterative Gemini Quality Check & Rule Refinement loop (always safe: never turns a working draft into 502)
-      while (iterationsRun < maxIterations && (!isServerless || Date.now() - startedAt < 4_800)) {
-        const needsAnotherLocalPass =
-          iterationsRun === 1 || audits.some((a) => a.verdict !== 'APPROVED')
-        if (!needsAnotherLocalPass) break
+      // Run iterative refinement ONLY when Pass 1 has rule defects (<27/30 or <9/9 critical) to save 50% API quota!
+      while (
+        iterationsRun < maxIterations &&
+        audits.some((a) => a.verdict !== 'APPROVED') &&
+        (!isServerless || Date.now() - startedAt < 6_800)
+      ) {
 
         const auditPrompt = buildGeminiQualityAuditPrompt(currentData, audits, retrievedPassages)
         const checkRes = await invokeConfiguredModel(activeCfg, env, auditPrompt, validate)

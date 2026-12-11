@@ -35,10 +35,16 @@ export interface ScenarioAuditReport {
 
 const NEGATIVE_LEAD_RE = /\b(not|except|least\s+likely|incorrect|false|untrue|never|avoid)\b/i
 const UNFOCUSED_LEAD_RE = /which\s+of\s+the\s+following\s+(is|are)\s+(true|correct|false|incorrect)/i
-const ABSOLUTE_RE = /\b(always|never|exclusively|solely|every|completely|100%|without\s+exception)\b/i
+const ABSOLUTE_RE = /\b(always|never|exclusively|solely|purely|entirely|totally|every|completely|100%|without\s+exception)\b/i
 const VAGUE_RE = /\b(usually|rarely|often|sometimes|frequently|seldom|generally|mostly|commonly)\b/i
 const META_OPTION_RE = /\b(all\s+of\s+the\s+above|none\s+of\s+the\s+above|both\s+a\s+and\s+b|any\s+of\s+the\s+above)\b/i
 const DOUBLE_JEOPARDY_RE = /\b(chosen\s+above|selected\s+in\s+part\s+1|identified\s+above|answer\s+to\s+(part\s*)?(1|i))\b/i
+const COMMON_CM_WORDS = new Set([
+  'disease', 'diseases', 'patient', 'patients', 'community', 'control', 'program', 'programs',
+  'programme', 'programmes', 'method', 'methods', 'health', 'service', 'services', 'public',
+  'social', 'clinical', 'primary', 'medical', 'behavior', 'behaviour', 'behavioral', 'behavioural',
+  'national', 'system', 'people', 'family', 'families',
+])
 
 function wordCount(s: string): number {
   return (s.trim().match(/\S+/g) ?? []).length
@@ -78,9 +84,7 @@ export function auditCoupledScenarioDeterministic(
   if (c2Score < 2) defects.push('C2: Part ii) appears dependent on Part i) (risk of double jeopardy).')
 
   const p1KeyText = (sc.part1?.options?.[sc.part1.correctOption] ?? '').toLowerCase()
-  const p1KeyWords = (p1KeyText.match(/[a-z]{6,}/g) ?? []).filter(
-    (w) => !['disease', 'patient', 'community', 'control', 'program', 'method'].includes(w),
-  )
+  const p1KeyWords = (p1KeyText.match(/[a-z]{6,}/g) ?? []).filter((w) => !COMMON_CM_WORDS.has(w))
   const p2Blob = `${p2Lead} ${p2Opts.join(' ')}`.toLowerCase()
   const leakedWord = p1KeyWords.find((w) => p2Blob.includes(w))
   const c3Score: 0 | 1 | 2 = leakedWord ? (Math.min(ai('C3', 1), 1) as 0 | 1 | 2) : ai('C3', 2)
@@ -114,12 +118,18 @@ export function auditCoupledScenarioDeterministic(
   const o3Score: 0 | 1 | 2 = b1.keyLongest || b2.keyLongest || maxRatio > 2.2 ? 0 : maxRatio > 1.7 ? 1 : ai('O3', 2)
   if (o3Score < 2) defects.push(`O3: Option length imbalance detected (max/min word ratio ${maxRatio.toFixed(1)}x).`)
 
-  const o4Fail =
-    allOpts.some((o) => ABSOLUTE_RE.test(o) || VAGUE_RE.test(o)) ||
-    ABSOLUTE_RE.test(p1Lead) ||
-    ABSOLUTE_RE.test(p2Lead)
-  const o4Score: 0 | 1 | 2 = o4Fail ? 0 : 2
-  if (o4Score < 2) defects.push('O4: Absolute term (always/never/exclusively) or vague quantifier (usually/rarely) found.')
+  const findBannedTerm = (): string | null => {
+    for (const txt of [...allOpts, p1Lead, p2Lead]) {
+      const m = ABSOLUTE_RE.exec(txt) || VAGUE_RE.exec(txt)
+      if (m) return m[0]
+    }
+    return null
+  }
+  const bannedFound = findBannedTerm()
+  const o4Score: 0 | 1 | 2 = bannedFound ? 0 : 2
+  if (o4Score < 2) {
+    defects.push(`O4: Extreme/absolute or vague term ("${bannedFound}") found — replace with neutral realistic phrasing.`)
+  }
 
   const o5Fail = allOpts.some((o) => META_OPTION_RE.test(o))
   const o5Score: 0 | 1 | 2 = o5Fail ? 0 : 2
@@ -132,16 +142,16 @@ export function auditCoupledScenarioDeterministic(
     { id: 'S2', name: 'Focus & Density', severity: 'HIGH', score: s2Score, note: `${stemWords} words` },
     { id: 'S3', name: 'Self-Contained Stem', severity: 'HIGH', score: s3Score, note: 'All shared facts placed in stem' },
     { id: 'C1', name: 'Logical Reasoning Pathway', severity: 'HIGH', score: c1Score, note: 'Part i) diagnosis/data → Part ii) intervention' },
-    { id: 'C2', name: 'Local Independence', severity: 'CRIT', score: c2Score, note: 'No double jeopardy across parts' },
-    { id: 'C3', name: 'No Forward-Feeding / Cueing', severity: 'CRIT', score: c3Score, note: 'Cross-unit vocabulary leak scan' },
-    { id: 'L1', name: 'Cover Test / Hand Test', severity: 'CRIT', score: l1Score, note: 'Focused lead-ins answerable without options' },
-    { id: 'L2', name: 'Positive Phrasing', severity: 'CRIT', score: l2Score, note: 'Zero negative NOT/EXCEPT phrasing' },
+    { id: 'C2', name: 'Local Independence', severity: 'CRIT', score: c2Score, note: c2Score === 2 ? 'No double jeopardy across parts' : 'Part ii references Part i choice' },
+    { id: 'C3', name: 'No Forward-Feeding / Cueing', severity: 'CRIT', score: c3Score, note: leakedWord ? `Shared term "${leakedWord}" across parts` : 'Zero cross-part cueing' },
+    { id: 'L1', name: 'Cover Test / Hand Test', severity: 'CRIT', score: l1Score, note: l1Score === 2 ? 'Focused lead-ins answerable without options' : 'Unfocused lead-in phrasing' },
+    { id: 'L2', name: 'Positive Phrasing', severity: 'CRIT', score: l2Score, note: l2Score === 2 ? 'Zero negative NOT/EXCEPT phrasing' : 'Negative stem word detected' },
     { id: 'L3', name: 'Single Construct', severity: 'HIGH', score: l3Score, note: 'One clear construct per part' },
-    { id: 'O1', name: 'Option Homogeneity', severity: 'CRIT', score: o1Score, note: 'All 4 options share one category' },
+    { id: 'O1', name: 'Option Homogeneity', severity: 'CRIT', score: o1Score, note: o1Score === 2 ? 'All 4 options share one category' : 'Needs 4 uniform options' },
     { id: 'O2', name: 'Distractor Plausibility', severity: 'CRIT', score: o2Score, note: 'Clinical misconceptions, zero throwaways' },
     { id: 'O3', name: 'Parallel & Balanced Length', severity: 'HIGH', score: o3Score, note: `Word ratio ${maxRatio.toFixed(1)}x` },
-    { id: 'O4', name: 'No Absolutes / Vague Terms', severity: 'CRIT', score: o4Score, note: 'Banned-token scan passed' },
-    { id: 'O5', name: 'No All / None of Above', severity: 'CRIT', score: o5Score, note: 'Standalone homogeneous options only' },
+    { id: 'O4', name: 'No Absolutes / Vague Terms', severity: 'CRIT', score: o4Score, note: bannedFound ? `Banned term: "${bannedFound}"` : 'Banned-token scan passed' },
+    { id: 'O5', name: 'No All / None of Above', severity: 'CRIT', score: o5Score, note: o5Score === 2 ? 'Standalone homogeneous options only' : 'Prohibited meta-option found' },
     { id: 'O6', name: 'No Trigger Buzzwords', severity: 'HIGH', score: o6Score, note: 'Clinical data over rote buzzwords' },
   ]
 

@@ -345,7 +345,24 @@ test('coupled_cm_mcq uses single-call Gemini generation, retries transient 502 v
     const errBody: any = await rBlocked.json()
     assert.ok(String(errBody.error).toLowerCase().includes('exhausted'))
 
-    // 2) First Gemini model returns 502 -> falls back cleanly, then runs Gemini 15-rule Quality Check iteration
+    // 2) First Gemini model returns 502 -> falls back cleanly; Pass 1 has O4 "exclusively" defect -> Iteration 2 auto-fixes it!
+    const flawedFirstPayload = {
+      ...validScenarioPayload,
+      scenarios: [
+        {
+          ...validScenarioPayload.scenarios[0],
+          part1: {
+            ...validScenarioPayload.scenarios[0].part1,
+            options: {
+              ...validScenarioPayload.scenarios[0].part1.options,
+              C: 'Prospective cohort study exclusively',
+            },
+          },
+        },
+      ],
+    }
+    assert.equal(auditCoupledScenarioDeterministic(flawedFirstPayload.scenarios[0]).criteria.find((c) => c.id === 'O4')?.note, 'Banned term: "exclusively"')
+
     geminiCalls = 0
     globalThis.fetch = async (url: string | URL | Request) => {
       const target = String(url)
@@ -357,7 +374,7 @@ test('coupled_cm_mcq uses single-call Gemini generation, retries transient 502 v
         if (geminiCalls === 2) {
           return new Response(
             JSON.stringify({
-              candidates: [{ content: { parts: [{ text: JSON.stringify(validScenarioPayload) }] } }],
+              candidates: [{ content: { parts: [{ text: JSON.stringify(flawedFirstPayload) }] } }],
             }),
             { status: 200 },
           )
@@ -370,8 +387,8 @@ test('coupled_cm_mcq uses single-call Gemini generation, retries transient 502 v
                   parts: [
                     {
                       text: JSON.stringify({
-                        auditSummary: 'Verified all 15 criteria and confirmed option balance.',
-                        improvementsMade: ['All 15 quality criteria verified cleanly'],
+                        auditSummary: 'Replaced "exclusively" distractor with balanced phrasing and verified all 15 criteria.',
+                        improvementsMade: ['Removed extreme qualifier in Part i) option C'],
                         criterionScores: { S1: 2, S2: 2, S3: 2, C1: 2, C2: 2, C3: 2, L1: 2, L2: 2, L3: 2, O1: 2, O2: 2, O3: 2, O4: 2, O5: 2, O6: 2 },
                         scenarios: validScenarioPayload.scenarios,
                       }),
@@ -411,7 +428,53 @@ test('coupled_cm_mcq uses single-call Gemini generation, retries transient 502 v
     assert.equal(okBody.data.qualityAudit.iterationHistory.length, 2)
     assert.equal(okBody.data.qualityAudit.scenarios[0].verdict, 'APPROVED')
 
+    // 2b) Multi-key rotation: key1 hits 429 -> seamlessly switches to key2 and returns 200 in 1 clean pass
+    geminiCalls = 0
+    globalThis.fetch = async (url: string | URL | Request) => {
+      const target = String(url)
+      geminiCalls++
+      if (target.includes('key=key1')) {
+        return new Response(JSON.stringify({ error: { message: 'Quota exceeded' } }), { status: 429 })
+      }
+      if (target.includes('key=key2')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: JSON.stringify(validScenarioPayload) }] } }],
+          }),
+          { status: 200 },
+        )
+      }
+      throw new Error(`Unexpected key: ${target}`)
+    }
+    const rRotated = await handleAi(
+      new Request('http://localhost/api/ai', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          task: 'coupled_cm_mcq',
+          payload: {
+            topic: 'Topic 7: Epidemiology',
+            competencyCode: 'CM7.5',
+            competencyDescription: 'Describe epidemiological study designs',
+            count: 1,
+          },
+        }),
+      }),
+      { MCQ_AI_API_KEYS: 'key1,key2' },
+    )
+    assert.equal(rRotated.status, 200)
+    assert.equal(geminiCalls, 2)
+    const rotBody: any = await rRotated.json()
+    assert.equal(rotBody.data.qualityAudit.iterationsRun, 1)
+
     // 3) Single-MCQ regeneration applies user feedback + textbook grounding cleanly
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify(validScenarioPayload) }] } }],
+        }),
+        { status: 200 },
+      )
     const rRegen = await handleAi(
       new Request('http://localhost/api/ai', {
         method: 'POST',

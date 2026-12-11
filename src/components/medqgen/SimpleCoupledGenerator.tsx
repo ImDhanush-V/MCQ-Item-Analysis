@@ -699,7 +699,7 @@ export function SimpleCoupledGenerator() {
                         <p className="text-[15.5px] font-semibold leading-relaxed text-slate-900">
                           <span className="mr-2.5 inline-flex rounded-lg bg-primary/10 px-2.5 py-0.5 text-xs font-bold text-primary">
                             Part {tag}
-                          </span>
+                          </span>{' '}
                           {part.leadIn}
                         </p>
                         {picked && (
