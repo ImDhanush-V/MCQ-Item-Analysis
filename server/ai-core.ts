@@ -15,6 +15,15 @@ export interface Env {
   MCQ_AI_API_KEYS?: string
   MCQ_AI_MODEL?: string
   GEMINI_API_KEY?: string
+  GROQ_API_KEY?: string
+  GROQ_MODEL?: string
+  CEREBRAS_API_KEY?: string
+  CEREBRAS_MODEL?: string
+  OPENROUTER_API_KEY?: string
+  OPENROUTER_MODEL?: string
+  BACKUP_AI_BASE_URL?: string
+  BACKUP_AI_API_KEY?: string
+  BACKUP_AI_MODEL?: string
   MODEL_PROVIDER?: string
   MODEL_ID?: string
   MODEL_BASE_URL?: string
@@ -411,23 +420,38 @@ async function callGeminiNative(apiKey: string, model: string, prompt: PromptSpe
   return r
 }
 
-async function callOpenAICompat(apiKey: string, baseUrl: string, model: string, prompt: PromptSpec) {
-  const r = await fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
+async function callOpenAICompat(
+  apiKey: string,
+  baseUrl: string,
+  model: string,
+  prompt: PromptSpec,
+  timeoutMs = 25_000,
+  includeJsonFormat = true,
+) {
+  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  if (apiKey) headers.authorization = `Bearer ${apiKey}`
+  if (baseUrl.includes('openrouter.ai')) {
+    headers['HTTP-Referer'] = 'https://medqgen.app'
+    headers['X-Title'] = 'MedQGen Community Medicine Studio'
+  }
+  const bodyObj: Record<string, unknown> = {
+    model,
+    temperature: prompt.temperature ?? 0.25,
+    max_tokens: prompt.maxTokens,
+    messages: [
+      { role: 'system', content: prompt.system },
+      { role: 'user', content: prompt.user },
+    ],
+  }
+  if (includeJsonFormat) {
+    bodyObj.response_format = { type: 'json_object' }
+  }
+  return fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({
-      model,
-      temperature: 0.25,
-      max_tokens: prompt.maxTokens,
-      messages: [
-        { role: 'system', content: prompt.system },
-        { role: 'user', content: prompt.user },
-      ],
-      response_format: { type: 'json_object' },
-    }),
-    signal: AbortSignal.timeout(35_000),
+    headers,
+    body: JSON.stringify(bodyObj),
+    signal: AbortSignal.timeout(timeoutMs),
   })
-  return r
 }
 
 function corsHeaders(req: Request, env: Env): Record<string, string> {
@@ -448,6 +472,70 @@ const json = (data: unknown, status: number, extra: Record<string, string>) =>
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extra },
   })
 
+function splitKeyList(raw: string | undefined): string[] {
+  return Array.from(
+    new Set(
+      (raw ?? '')
+        .split(/[\s,;]+/)
+        .map((k) => k.trim())
+        .filter(Boolean),
+    ),
+  )
+}
+
+interface BackupTarget {
+  providerName: string
+  baseUrl: string
+  apiKey: string
+  models: string[]
+}
+
+function resolveBackupChain(env: Env): BackupTarget[] {
+  const targets: BackupTarget[] = []
+
+  const groqModels = env.GROQ_MODEL?.trim()
+    ? [env.GROQ_MODEL.trim()]
+    : ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3-32b']
+  for (const key of splitKeyList(env.GROQ_API_KEY)) {
+    targets.push({ providerName: 'groq', baseUrl: 'https://api.groq.com/openai/v1', apiKey: key, models: groqModels })
+  }
+
+  const cerebrasModels = env.CEREBRAS_MODEL?.trim()
+    ? [env.CEREBRAS_MODEL.trim()]
+    : ['gpt-oss-120b', 'qwen-3.8-27b']
+  for (const key of splitKeyList(env.CEREBRAS_API_KEY)) {
+    targets.push({ providerName: 'cerebras', baseUrl: 'https://api.cerebras.ai/v1', apiKey: key, models: cerebrasModels })
+  }
+
+  const openRouterModels = env.OPENROUTER_MODEL?.trim()
+    ? [env.OPENROUTER_MODEL.trim()]
+    : ['google/gemma-4-31b-it:free', 'qwen/qwen3.8-27b:free', 'openrouter/free']
+  for (const key of splitKeyList(env.OPENROUTER_API_KEY)) {
+    targets.push({
+      providerName: 'openrouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: key,
+      models: openRouterModels,
+    })
+  }
+
+  if (env.BACKUP_AI_BASE_URL?.trim()) {
+    const customModels = [env.BACKUP_AI_MODEL?.trim() || 'google/medgemma-27b-text-it']
+    const customKeys = splitKeyList(env.BACKUP_AI_API_KEY)
+    const keysToUse = customKeys.length > 0 ? customKeys : ['']
+    for (const key of keysToUse) {
+      targets.push({
+        providerName: 'custom-backup',
+        baseUrl: env.BACKUP_AI_BASE_URL.trim(),
+        apiKey: key,
+        models: customModels,
+      })
+    }
+  }
+
+  return targets
+}
+
 function resolveModuleConfig(env: Env, moduleName: 'item_analysis' | 'mcq_generation') {
   const poolRaw =
     moduleName === 'mcq_generation'
@@ -456,14 +544,7 @@ function resolveModuleConfig(env: Env, moduleName: 'item_analysis' | 'mcq_genera
           .join(',')
       : [env.ITEM_ANALYSIS_AI_API_KEY, env.AI_API_KEY].filter(Boolean).join(',')
 
-  const apiKeys = Array.from(
-    new Set(
-      poolRaw
-        .split(/[\s,;]+/)
-        .map((k) => k.trim())
-        .filter(Boolean),
-    ),
-  )
+  const apiKeys = splitKeyList(poolRaw)
   const rawKey = apiKeys[0] ?? ''
 
   const isCustomOpenAI = Boolean(env.AI_BASE_URL?.trim()) || rawKey.startsWith('sk-')
@@ -498,11 +579,55 @@ function isGeminiQuotaError(status: number, message: string): boolean {
   )
 }
 
+async function tryBackupChain(
+  targets: BackupTarget[],
+  prompt: PromptSpec,
+  validate?: (parsed: any) => boolean,
+  isServerless = false,
+  startedAt = Date.now(),
+): Promise<ModelCallResult | null> {
+  for (const target of targets) {
+    for (const model of target.models) {
+      const remainingMs = isServerless ? Math.max(2500, 9200 - (Date.now() - startedAt)) : 25_000
+      if (isServerless && Date.now() - startedAt > 8400) return null
+
+      let r: Response
+      try {
+        r = await callOpenAICompat(target.apiKey, target.baseUrl, model, prompt, remainingMs, true)
+        if (r.status === 400) {
+          // Some free-tier OpenRouter/custom models reject strict response_format json_object -> retry plain prompt
+          r = await callOpenAICompat(target.apiKey, target.baseUrl, model, prompt, remainingMs, false)
+        }
+      } catch {
+        continue
+      }
+
+      if (!r.ok) {
+        if (r.status === 429) break // Rotate immediately to next backup key/provider
+        continue
+      }
+
+      try {
+        const data: any = await r.json()
+        const rawText = stripJsonFence(String(data?.choices?.[0]?.message?.content ?? ''))
+        if (!rawText) continue
+        const parsed = parseJsonSafely(rawText)
+        if (validate && !validate(parsed)) continue
+        return { ok: true, data: parsed, model: `${target.providerName}:${model}` }
+      } catch {
+        continue
+      }
+    }
+  }
+  return null
+}
+
 async function invokeConfiguredModel(
   activeCfg: ReturnType<typeof resolveModuleConfig>,
   env: Env,
   prompt: PromptSpec,
   validate?: (parsed: any) => boolean,
+  allowBackupChain = false,
 ): Promise<ModelCallResult> {
   if (activeCfg.isCustomOpenAI) {
     const baseUrl = env.AI_BASE_URL?.trim() || 'https://api.openai.com/v1'
@@ -587,6 +712,14 @@ async function invokeConfiguredModel(
     }
   }
 
+  if (allowBackupChain) {
+    const backups = resolveBackupChain(env)
+    if (backups.length > 0) {
+      const backupRes = await tryBackupChain(backups, prompt, validate, isServerless, startedAt)
+      if (backupRes) return backupRes
+    }
+  }
+
   if (sawQuotaExhausted) {
     return {
       ok: false,
@@ -605,11 +738,13 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
 
   const itemCfg = resolveModuleConfig(env, 'item_analysis')
   const mcqCfg = resolveModuleConfig(env, 'mcq_generation')
+  const backupChain = resolveBackupChain(env)
+  const backupProviders = Array.from(new Set(backupChain.map((b) => b.providerName)))
 
   if (req.method === 'GET') {
     return json({
       ok: true,
-      configured: itemCfg.configured || mcqCfg.configured,
+      configured: itemCfg.configured || mcqCfg.configured || backupChain.length > 0,
       model: mcqCfg.defaultModel,
       provider: mcqCfg.provider,
       itemAnalysis: {
@@ -619,9 +754,10 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
         passcodeRequired: Boolean(env.ITEM_ANALYSIS_PASSCODE?.trim()),
       },
       mcqGeneration: {
-        configured: mcqCfg.configured,
-        model: mcqCfg.defaultModel,
-        provider: mcqCfg.provider,
+        configured: mcqCfg.configured || backupChain.length > 0,
+        model: mcqCfg.configured ? mcqCfg.defaultModel : backupChain[0]?.models[0] ?? mcqCfg.defaultModel,
+        provider: mcqCfg.configured ? mcqCfg.provider : backupProviders[0] ?? mcqCfg.provider,
+        backupProviders,
       },
       textbooks: getIndexedTextbookSummary(),
     }, 200, { ...cors, 'cache-control': 'private, max-age=30' })
@@ -670,8 +806,11 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
   }
 
   const activeCfg = task === 'revise' ? itemCfg : mcqCfg
-  if (!activeCfg.apiKey) {
-    const varName = task === 'revise' ? 'ITEM_ANALYSIS_AI_API_KEY (or AI_API_KEY)' : 'MCQ_AI_API_KEY (or GEMINI_API_KEY)'
+  const isMcqTask = task !== 'revise'
+  if (!activeCfg.apiKey && !(isMcqTask && backupChain.length > 0)) {
+    const varName = task === 'revise'
+      ? 'ITEM_ANALYSIS_AI_API_KEY (or AI_API_KEY)'
+      : 'MCQ_AI_API_KEY (or GROQ_API_KEY / CEREBRAS_API_KEY / OPENROUTER_API_KEY)'
     return json({
       error: `${varName} is not configured. Add it to your host Environment Variables (Netlify Site Settings) or local .env file.`,
     }, 503, cors)
@@ -684,7 +823,7 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
       task === 'coupled_cm_mcq' || task === 'regenerate_single_mcq'
         ? (parsed: any) => Array.isArray(parsed?.scenarios) && parsed.scenarios.length > 0 && Boolean(parsed.scenarios[0]?.scenario)
         : undefined
-    const firstRes = await invokeConfiguredModel(activeCfg, env, prompt, validate)
+    const firstRes = await invokeConfiguredModel(activeCfg, env, prompt, validate, isMcqTask)
     if (!firstRes.ok) return json({ error: firstRes.error }, firstRes.status, cors)
 
     if (task === 'regenerate_single_mcq' && Array.isArray(firstRes.data?.scenarios)) {
@@ -693,7 +832,7 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
       let modelUsed = firstRes.model
       if (audit.verdict !== 'APPROVED' && (!isServerless || Date.now() - startedAt < 5_000)) {
         const refPrompt = buildGeminiQualityAuditPrompt({ ...body.payload, scenarios: [sc] }, [audit], retrievedPassages)
-        const refRes = await invokeConfiguredModel(activeCfg, env, refPrompt, validate)
+        const refRes = await invokeConfiguredModel(activeCfg, env, refPrompt, validate, isMcqTask)
         if (refRes.ok && Array.isArray(refRes.data?.scenarios) && refRes.data.scenarios[0]?.scenario) {
           sc = refRes.data.scenarios[0] as CoupledScenarioDraft
           modelUsed = refRes.model
@@ -754,7 +893,7 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
       ) {
 
         const auditPrompt = buildGeminiQualityAuditPrompt(currentData, audits, retrievedPassages)
-        const checkRes = await invokeConfiguredModel(activeCfg, env, auditPrompt, validate)
+        const checkRes = await invokeConfiguredModel(activeCfg, env, auditPrompt, validate, true)
         if (!checkRes.ok || !Array.isArray(checkRes.data?.scenarios)) {
           break
         }

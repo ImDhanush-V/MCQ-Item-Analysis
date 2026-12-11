@@ -467,6 +467,68 @@ test('coupled_cm_mcq uses single-call Gemini generation, retries transient 502 v
     const rotBody: any = await rRotated.json()
     assert.equal(rotBody.data.qualityAudit.iterationsRun, 1)
 
+    // 2c) Cross-provider backup failover: Gemini 429 -> Groq 429 -> OpenRouter 400(json_object fallback) -> 200
+    let callLog: string[] = []
+    let openRouterCalls = 0
+    globalThis.fetch = async (url: string | URL | Request) => {
+      const target = String(url)
+      callLog.push(target)
+      if (target.includes('generativelanguage.googleapis.com')) {
+        return new Response(JSON.stringify({ error: { message: 'Quota exceeded' } }), { status: 429 })
+      }
+      if (target.includes('api.groq.com')) {
+        return new Response(JSON.stringify({ error: { message: 'Groq rate limit' } }), { status: 429 })
+      }
+      if (target.includes('openrouter.ai')) {
+        openRouterCalls++
+        if (openRouterCalls === 1) {
+          return new Response(JSON.stringify({ error: { message: 'response_format unsupported' } }), { status: 400 })
+        }
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: JSON.stringify(validScenarioPayload) } }] }),
+          { status: 200 },
+        )
+      }
+      throw new Error(`Unexpected backup URL: ${target}`)
+    }
+    const rBackup = await handleAi(
+      new Request('http://localhost/api/ai', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          task: 'coupled_cm_mcq',
+          payload: {
+            topic: 'Topic 7: Epidemiology',
+            competencyCode: 'CM7.5',
+            competencyDescription: 'Describe epidemiological study designs',
+            count: 1,
+          },
+        }),
+      }),
+      {
+        MCQ_AI_API_KEY: 'gem-key',
+        GROQ_API_KEY: 'groq-key',
+        OPENROUTER_API_KEY: 'or-key',
+      },
+    )
+    assert.equal(rBackup.status, 200)
+    const backupBody: any = await rBackup.json()
+    assert.ok(String(backupBody.model).startsWith('openrouter:'))
+    assert.ok(callLog.some((u) => u.includes('generativelanguage.googleapis.com')))
+    assert.ok(callLog.some((u) => u.includes('api.groq.com')))
+    assert.ok(callLog.some((u) => u.includes('openrouter.ai')))
+
+    // GET reports backupProviders without leaking any keys
+    const rGetBackups = await handleAi(new Request('http://localhost/api/ai', { method: 'GET' }), {
+      MCQ_AI_API_KEY: 'gem-secret-val',
+      GROQ_API_KEY: 'groq-secret-val',
+      CEREBRAS_API_KEY: 'cerebras-secret-val',
+      OPENROUTER_API_KEY: 'or-secret-val',
+    })
+    const getBackupJson: any = await rGetBackups.json()
+    assert.deepEqual(getBackupJson.mcqGeneration.backupProviders, ['groq', 'cerebras', 'openrouter'])
+    assert.ok(!JSON.stringify(getBackupJson).includes('secret-val'))
+
     // 3) Single-MCQ regeneration applies user feedback + textbook grounding cleanly
     globalThis.fetch = async () =>
       new Response(
