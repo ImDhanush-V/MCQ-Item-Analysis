@@ -34,10 +34,10 @@ export interface Env {
 }
 
 const MODEL_FALLBACKS = [
-  'gemini-3.6-flash',
-  'gemini-3.5-flash',
-  'gemini-flash-latest',
+  'gemini-3-flash-preview',
   'gemini-flash-lite-latest',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
 ]
 const MAX_BODY = 96_000
 const LETTERS = 'ABCDEFGH'
@@ -429,20 +429,38 @@ function parseJsonSafely(raw: string): any {
 
 async function callGeminiNative(apiKey: string, model: string, prompt: PromptSpec, timeoutMs = 25_000) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`
-  const r = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
+  const buildBody = (useZeroThinking: boolean) => {
+    const generationConfig: Record<string, unknown> = {
+      temperature: prompt.temperature ?? 0.25,
+      maxOutputTokens: prompt.maxTokens,
+      responseMimeType: 'application/json',
+    }
+    if (useZeroThinking) {
+      // Prevent extended internal thinking from exceeding Netlify's 10s serverless limit
+      generationConfig.thinkingConfig = { thinkingBudget: 0 }
+    }
+    return JSON.stringify({
       systemInstruction: { parts: [{ text: prompt.system }] },
       contents: [{ role: 'user', parts: [{ text: prompt.user }] }],
-      generationConfig: {
-        temperature: prompt.temperature ?? 0.25,
-        maxOutputTokens: prompt.maxTokens,
-        responseMimeType: 'application/json',
-      },
-    }),
+      generationConfig,
+    })
+  }
+
+  const supportsThinkingCap = !model.includes('lite') && !model.includes('pro')
+  let r = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: buildBody(supportsThinkingCap),
     signal: AbortSignal.timeout(timeoutMs),
   })
+  if (r.status === 400 && supportsThinkingCap) {
+    r = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: buildBody(false),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  }
   return r
 }
 
@@ -712,12 +730,18 @@ async function invokeConfiguredModel(
 
   for (const key of activeCfg.apiKeys) {
     for (const model of modelsToTry) {
-      const remainingMs = isServerless ? Math.max(2500, 9000 - (Date.now() - startedAt)) : 25_000
-      if (isServerless && Date.now() - startedAt > 8200) break
+      const budgetLeft = isServerless ? 9600 - (Date.now() - startedAt) : 25_000
+      if (isServerless && budgetLeft < 1800) break
+      const isLastFallback = model === modelsToTry[modelsToTry.length - 1]
+      const attemptTimeout = isServerless
+        ? isLastFallback
+          ? Math.max(2200, budgetLeft)
+          : Math.min(6800, Math.max(2500, budgetLeft - 2400))
+        : 25_000
 
       let r: Response
       try {
-        r = await callGeminiNative(key, model, prompt, remainingMs)
+        r = await callGeminiNative(key, model, prompt, attemptTimeout)
       } catch (err: any) {
         lastStatus = 504
         lastMessage = err?.message || 'Request timed out.'
@@ -953,7 +977,7 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
       while (
         iterationsRun < maxIterations &&
         audits.some((a) => a.verdict !== 'APPROVED') &&
-        (!isServerless || Date.now() - startedAt < 6_800)
+        (!isServerless || Date.now() - startedAt < 4_200)
       ) {
 
         const auditPrompt = buildGeminiQualityAuditPrompt(currentData, audits, retrievedPassages)
