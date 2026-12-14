@@ -7,7 +7,9 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  Clock,
   Copy,
+  Cpu,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -27,6 +29,7 @@ import {
 } from 'lucide-react'
 import cmData from '@/data/community_medicine_competencies.json'
 import { site } from '@/config'
+import { AiError, fetchAiStatus } from '@/lib/ai'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { DnaHelixLoader } from '@/components/medqgen/DnaHelixLoader'
@@ -60,31 +63,41 @@ const LEVEL_LABELS: Record<string, string> = {
 }
 
 const LOADING_MESSAGES = [
-  'Matching syllabus & Sunder Lal 8e excerpts…',
-  'Drafting fresh clinical scenarios with Gemini…',
-  'Running 15-rule quality check & refinement…',
+  'Matching syllabus across K. Park 27e (Primary) & Sunder Lal 8e (Ref)…',
+  'Drafting fresh clinical scenarios & rationales…',
+  'Running 15-rule psychometric quality check & refinement…',
 ] as const
 
 type RunState =
   | { kind: 'idle' }
   | { kind: 'loading' }
   | { kind: 'done'; output: CoupledMcqOutput; model?: string }
-  | { kind: 'error'; message: string }
+  | { kind: 'error'; message: string; quotaExhausted?: boolean; retryAfterSeconds?: number }
 
 function cleanNote(raw: string): string {
   return raw.replace(/^[A-Z]\d+\s*:\s*/i, '').trim()
 }
 
+function formatCountdown(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  const m = Math.floor(s / 60)
+  const rem = s % 60
+  return `${m}:${String(rem).padStart(2, '0')}`
+}
+
 function compactTextbookTag(citation?: string, fallback?: string): string {
   const src = (citation || fallback || '').trim()
-  if (!src) return 'Sunder Lal 8e'
-  // Keep compact readable tag like "Ch. 2 · p.72" or concise book reference
-  const pageMatch = /p\.?\s*\d+/i.exec(src)
-  const chMatch = /\b\d+\.\s*[^,(]+/.exec(src)
-  if (chMatch && pageMatch) {
-    return `Sunder Lal 8e · ${chMatch[0].trim()} · ${pageMatch[0]}`
+  if (!src) return 'Primary: K. Park 27e · Ref: Sunder Lal 8e'
+  if (src.toLowerCase().includes('park') && src.toLowerCase().includes('sunder lal')) {
+    return src.length > 68 ? `${src.slice(0, 65)}…` : src
   }
-  return src.length > 52 ? `${src.slice(0, 49)}…` : src
+  const pageMatch = /p\.?\s*\d+/i.exec(src)
+  const chMatch = /\b\d+\.\s*[^,(|]+/.exec(src)
+  const bookTag = src.toLowerCase().includes('park') ? 'K. Park 27e (Primary)' : 'Sunder Lal 8e'
+  if (chMatch && pageMatch) {
+    return `${bookTag} · ${chMatch[0].trim()} · ${pageMatch[0]}`
+  }
+  return src.length > 60 ? `${src.slice(0, 57)}…` : src
 }
 
 export function SimpleCoupledGenerator() {
@@ -106,6 +119,29 @@ export function SimpleCoupledGenerator() {
   const [editFeedback, setEditFeedback] = useState<Record<number, string>>({})
   const [regeneratingIdx, setRegeneratingIdx] = useState<number | null>(null)
   const [regenErrors, setRegenErrors] = useState<Record<number, string>>({})
+  const [activeModelHint, setActiveModelHint] = useState<string>('')
+  const [cooldownSeconds, setCooldownSeconds] = useState<number>(0)
+  const [autoRetryOnReset, setAutoRetryOnReset] = useState<boolean>(false)
+
+  useEffect(() => {
+    let active = true
+    void fetchAiStatus(site.aiEndpoint).then((st) => {
+      if (!active) return
+      const m = st.mcqGeneration?.model || st.model
+      if (m) setActiveModelHint(m)
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (run.kind !== 'error' || cooldownSeconds <= 0) return
+    const timer = window.setInterval(() => {
+      setCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [run.kind, cooldownSeconds])
 
   useEffect(() => {
     if (topicCompetencies.length > 0 && !topicCompetencies.some((c) => c.code === compCode)) {
@@ -152,6 +188,8 @@ export function SimpleCoupledGenerator() {
 
   const triggerGenerate = async () => {
     if (!selectedTopic || !selectedComp) return
+    setCooldownSeconds(0)
+    setAutoRetryOnReset(false)
     setRun({ kind: 'loading' })
     setQuizAnswers({})
     setStruckOptions({})
@@ -170,15 +208,31 @@ export function SimpleCoupledGenerator() {
         level: selectedComp.level,
         count,
       })
+      if (res.model) setActiveModelHint(res.model)
       setRun({ kind: 'done', output: res.data, model: res.model })
       window.scrollTo({ top: 0, behavior: 'smooth' })
     } catch (err) {
+      const aiErr = err instanceof AiError ? err : null
+      const retryAfter = aiErr?.retryAfterSeconds
+      const isQuota = Boolean(aiErr?.quotaExhausted || aiErr?.status === 429)
+      if (isQuota) {
+        setCooldownSeconds(retryAfter && retryAfter > 0 ? retryAfter : 60)
+      }
       setRun({
         kind: 'error',
         message: err instanceof Error ? err.message : 'Could not generate MCQs right now.',
+        quotaExhausted: isQuota,
+        retryAfterSeconds: retryAfter,
       })
     }
   }
+
+  useEffect(() => {
+    if (run.kind === 'error' && run.quotaExhausted && autoRetryOnReset && cooldownSeconds === 0) {
+      setAutoRetryOnReset(false)
+      void triggerGenerate()
+    }
+  }, [run, autoRetryOnReset, cooldownSeconds])
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -343,6 +397,7 @@ export function SimpleCoupledGenerator() {
                 </div>
                 <p className="mt-2.5 text-xs font-medium text-slate-500">
                   {selectedComp?.code} · {count} {count === 1 ? 'scenario' : 'scenarios'}
+                  {activeModelHint ? ` · Model: ${activeModelHint}` : ''}
                 </p>
               </div>
             </motion.div>
@@ -464,10 +519,60 @@ export function SimpleCoupledGenerator() {
                   </div>
 
                   {run.kind === 'error' && (
-                    <Alert variant="destructive" className="rounded-2xl">
-                      <AlertCircle className="size-4" />
-                      <AlertTitle className="text-sm font-bold">Generation failed</AlertTitle>
-                      <AlertDescription className="text-xs">{run.message}</AlertDescription>
+                    <Alert
+                      variant={run.quotaExhausted ? 'default' : 'destructive'}
+                      className={cn(
+                        'rounded-2xl',
+                        run.quotaExhausted && 'border-amber-300 bg-amber-50/90 text-amber-950',
+                      )}
+                    >
+                      {run.quotaExhausted ? (
+                        <Clock className="size-4 text-amber-700" />
+                      ) : (
+                        <AlertCircle className="size-4" />
+                      )}
+                      <AlertTitle className="text-sm font-bold">
+                        {run.quotaExhausted
+                          ? 'AI token limit temporarily reached — retry in a moment'
+                          : 'Generation failed'}
+                      </AlertTitle>
+                      <AlertDescription className="mt-1 flex flex-col gap-2.5 text-xs">
+                        <span>{run.message}</span>
+                        {run.quotaExhausted && (
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300/80 bg-white px-2.5 py-1 font-bold text-amber-900">
+                              <Clock className="size-3.5" aria-hidden="true" />
+                              {cooldownSeconds > 0
+                                ? `Quota resets in ${formatCountdown(cooldownSeconds)}`
+                                : 'Ready to retry now'}
+                            </span>
+                            {cooldownSeconds > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setAutoRetryOnReset((v) => !v)}
+                                className={cn(
+                                  'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors',
+                                  autoRetryOnReset
+                                    ? 'border-primary bg-primary text-white'
+                                    : 'border-amber-300 bg-white text-amber-950 hover:bg-amber-100/70',
+                                )}
+                              >
+                                {autoRetryOnReset
+                                  ? `Auto-retrying at 0:00…`
+                                  : 'Auto-retry when timer finishes'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void triggerGenerate()}
+                              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                            >
+                              <RefreshCw className="size-3.5" aria-hidden="true" />
+                              Retry Now
+                            </button>
+                          </div>
+                        )}
+                      </AlertDescription>
                     </Alert>
                   )}
 
@@ -598,9 +703,10 @@ export function SimpleCoupledGenerator() {
                     {run.output.competency}
                   </h2>
                 </div>
-                {run.model && (
-                  <Badge variant="secondary" size="sm">
-                    {run.model}
+                {(run.model || activeModelHint) && (
+                  <Badge variant="secondary" size="sm" className="gap-1.5">
+                    <Cpu className="size-3 text-primary" aria-hidden="true" />
+                    Model used: {run.model || activeModelHint}
                   </Badge>
                 )}
               </div>
@@ -903,8 +1009,16 @@ export function SimpleCoupledGenerator() {
                   </span>
                 )}
                 <span className="hidden text-slate-300 sm:inline">|</span>
+                {(run.model || activeModelHint) && (
+                  <>
+                    <span className="text-slate-600">
+                      <strong>Model used:</strong> {run.model || activeModelHint}
+                    </span>
+                    <span className="hidden text-slate-300 sm:inline">|</span>
+                  </>
+                )}
                 <span className="text-slate-600">
-                  <strong>Textbook:</strong> {run.output.referenceTextbook}
+                  <strong>Textbooks (Park Primary + Sunder Lal Ref):</strong> {run.output.referenceTextbook}
                 </span>
               </div>
 
@@ -1012,10 +1126,20 @@ export function SimpleCoupledGenerator() {
                     <div className="flex flex-col gap-2.5 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
                       <span className="inline-flex items-center gap-1.5 font-bold text-slate-800">
                         <BookOpen className="size-3.5 text-primary" aria-hidden="true" />
-                        Connected Sunder Lal 8e Textbook Excerpts
+                        Connected Dual-Textbook Excerpts (K. Park 27e Primary · Sunder Lal 8e Reference)
                       </span>
                       {run.output.retrievedPassages.map((p, i) => (
                         <div key={i} className="leading-relaxed">
+                          <span
+                            className={cn(
+                              'mr-1.5 inline-flex rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider',
+                              p.role === 'primary' || p.bookTitle.toLowerCase().includes('park')
+                                ? 'bg-primary/15 text-primary'
+                                : 'bg-slate-200 text-slate-700',
+                            )}
+                          >
+                            {p.role === 'primary' || p.bookTitle.toLowerCase().includes('park') ? 'Primary' : 'Reference'}
+                          </span>
                           <span className="font-semibold text-slate-800">
                             {p.bookTitle} ({p.chapter}, p. {p.pageNumber}):
                           </span>{' '}

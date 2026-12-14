@@ -57,7 +57,7 @@ export function Header({
             <p className="truncate text-[11.5px] text-slate-500">
               {activeTool === 'analysis'
                 ? 'Private psychometric exam evaluator (hidden from public navigation).'
-                : 'Grounded strictly in Sunder Lal 8e textbook excerpts, verified across 15 assessment rules.'}
+                : "Grounded strictly in K. Park 27e (Primary) & Sunder Lal 8e (Reference), verified across 15 assessment rules."}
             </p>
           </div>
         </div>
@@ -120,7 +120,7 @@ export function Footer() {
   return (
     <footer className="border-t border-slate-200/70 bg-white/70 py-2.5 print:hidden">
       <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-1 px-4 text-[11px] text-slate-500 sm:flex-row sm:px-6">
-        <span>Community Medicine Assessment · Grounded in Sunder Lal 8e</span>
+        <span>Community Medicine Assessment · Primary: K. Park 27e · Reference: Sunder Lal 8e</span>
         <a
           className="font-medium text-slate-600 underline-offset-4 hover:text-slate-900 hover:underline"
           href={`mailto:${site.contactEmail}`}

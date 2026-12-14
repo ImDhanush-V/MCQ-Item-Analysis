@@ -206,11 +206,18 @@ test('formatCoupledOutputTemplate matches Output template for MCQs format', () =
   assert.equal(norm.scenarios[0].part2.options.A, '')
 })
 
-test('retrieveTextbookPassages retrieves real Sunder Lal 8e passages with page citations', () => {
-  const hits = retrieveTextbookPassages('Topic 7: Epidemiology', 'cohort study relative risk odds ratio case control', 3)
+test('retrieveTextbookPassages retrieves K. Park (Primary) & Sunder Lal 8e (Reference) passages with page citations', () => {
+  const hits = retrieveTextbookPassages('Topic 7: Epidemiology', 'cohort study relative risk odds ratio case control', 5)
   assert.ok(hits.length > 0)
-  assert.ok(hits[0].book_title.includes('Sunder Lal'))
   assert.ok(hits[0].page_number > 0)
+  const hasSunder = hits.some((h) => h.book_title.includes('Sunder Lal'))
+  const hasPark = hits.some((h) => h.book_title.includes('Park'))
+  assert.ok(hasSunder, 'Expected Sunder Lal reference passages')
+  // Once Park OCR index is built, Park passages appear first with role=primary
+  if (hasPark) {
+    assert.equal(hits[0].role, 'primary')
+    assert.ok(hits[0].book_title.includes('Park'))
+  }
 })
 
 test('15-criterion Coupled MCQ Quality Audit passes benchmark and rejects red-flag violations', () => {
@@ -314,12 +321,15 @@ test('coupled_cm_mcq uses single-call Gemini generation, retries transient 502 v
   }
 
   try {
-    // 1) Gemini returns 429 -> halts immediately after 1 Gemini call (no council retries)
+    // 1) Gemini returns 429 with retry hint -> halts immediately after 1 Gemini call and returns retryAfterSeconds
     globalThis.fetch = async (url: string | URL | Request) => {
       const target = String(url)
       if (target.includes('generativelanguage.googleapis.com')) {
         geminiCalls++
-        return new Response(JSON.stringify({ error: { message: 'Quota exceeded' } }), { status: 429 })
+        return new Response(
+          JSON.stringify({ error: { message: 'Quota exceeded. Please retry in 38s.' } }),
+          { status: 429 },
+        )
       }
       throw new Error(`Unexpected external call: ${target}`)
     }
@@ -344,6 +354,8 @@ test('coupled_cm_mcq uses single-call Gemini generation, retries transient 502 v
     assert.equal(geminiCalls, 1)
     const errBody: any = await rBlocked.json()
     assert.ok(String(errBody.error).toLowerCase().includes('exhausted'))
+    assert.equal(errBody.quotaExhausted, true)
+    assert.equal(errBody.retryAfterSeconds, 38)
 
     // 2) First Gemini model returns 502 -> falls back cleanly; Pass 1 has O4 "exclusively" defect -> Iteration 2 auto-fixes it!
     const flawedFirstPayload = {

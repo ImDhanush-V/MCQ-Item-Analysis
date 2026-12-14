@@ -61,10 +61,12 @@ export interface CoupledMcqOutput {
   competency: string
   specificLearningObjectives: string[]
   cognitiveLevel: string
+  primaryTextbook?: string
   referenceTextbook: string
   scenarios: CoupledScenario[]
   retrievedPassages?: Array<{
     bookTitle: string
+    role?: 'primary' | 'reference'
     chapter: string
     pageNumber: number
     excerpt: string
@@ -136,7 +138,11 @@ export function normalizeCoupledOutput(
         : String(raw?.competency || ''),
     specificLearningObjectives: slos,
     cognitiveLevel: String(raw?.cognitiveLevel || 'Interpretation and Problem-solving'),
-    referenceTextbook: String(raw?.referenceTextbook || 'Sunder Lal, Adarsh, Pankaj 8e (2023)'),
+    primaryTextbook: raw?.primaryTextbook ? String(raw.primaryTextbook).trim() : undefined,
+    referenceTextbook: String(
+      raw?.referenceTextbook ||
+        "Primary: K. Park — Park's Textbook of Preventive and Social Medicine (27th Ed, 2023) | Reference: Sunder Lal, Adarsh, Pankaj (8th Ed, 2023)",
+    ),
     scenarios,
     retrievedPassages: Array.isArray(raw?.retrievedPassages) ? raw.retrievedPassages : undefined,
     qualityAudit: raw?.qualityAudit,
@@ -194,9 +200,14 @@ export async function generateCoupledCommunityMedicineMcqs(params: {
     if (r.status === 404 && !j?.error) {
       throw new AiError(
         'AI API endpoint (/api/ai) returned HTTP 404. Ensure Netlify Functions or `npm run dev` is active.',
+        { status: 404 },
       )
     }
-    throw new AiError(j?.error || `Generation failed (HTTP ${r.status}).`)
+    throw new AiError(j?.error || `Generation failed (HTTP ${r.status}).`, {
+      status: r.status,
+      quotaExhausted: Boolean(j?.quotaExhausted || r.status === 429),
+      retryAfterSeconds: typeof j?.retryAfterSeconds === 'number' ? j.retryAfterSeconds : undefined,
+    })
   }
   throw new AiError(lastErr)
 }
@@ -221,7 +232,11 @@ export async function regenerateSingleCoupledMcq(params: {
   })
   const j = await r.json().catch(() => null)
   if (!r.ok || !j?.data?.scenario) {
-    throw new AiError(j?.error || `Could not regenerate MCQ (HTTP ${r.status}).`)
+    throw new AiError(j?.error || `Could not regenerate MCQ (HTTP ${r.status}).`, {
+      status: r.status,
+      quotaExhausted: Boolean(j?.quotaExhausted || r.status === 429),
+      retryAfterSeconds: typeof j?.retryAfterSeconds === 'number' ? j.retryAfterSeconds : undefined,
+    })
   }
   const normalized = normalizeCoupledOutput({ scenarios: [j.data.scenario] })
   return {

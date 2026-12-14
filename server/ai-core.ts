@@ -34,10 +34,10 @@ export interface Env {
 }
 
 const MODEL_FALLBACKS = [
-  'gemini-flash-lite-latest',
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
   'gemini-flash-latest',
+  'gemini-flash-lite-latest',
 ]
 const MAX_BODY = 96_000
 const LETTERS = 'ABCDEFGH'
@@ -196,6 +196,43 @@ function randomBalancedKeyPlan(count: number): string {
   }).join('; ')
 }
 
+function summarizeDualTextbooks(passages: RagPassage[]) {
+  const primaryPassages = passages.filter((g) => g.role === 'primary')
+  const refPassages = passages.filter((g) => g.role !== 'primary')
+
+  const fmtList = (list: RagPassage[], fallbackTitle: string) => {
+    if (list.length === 0) return fallbackTitle
+    const pages = Array.from(new Set(list.map((g) => g.page_number))).join(', ')
+    return `${list[0].book_title} (${list[0].chapter}, p.${pages})`
+  }
+
+  const primaryTextbook = fmtList(
+    primaryPassages,
+    "K. Park — Park's Textbook of Preventive and Social Medicine (27th Ed, 2023)",
+  )
+  const referenceTextbook = fmtList(
+    refPassages,
+    'Sunder Lal, Adarsh, Pankaj — Textbook of Community Medicine (8th Ed, 2023)',
+  )
+
+  return {
+    primaryTextbook,
+    referenceTextbook,
+    combinedCitation: `Primary: ${primaryTextbook} | Reference: ${referenceTextbook}`,
+  }
+}
+
+function formatDualRagBlock(passages: RagPassage[], sliceLen = 460, header = 'Textbook Excerpts (ANALYZE BOTH — K. PARK PRIMARY, SUNDER LAL REFERENCE):'): string {
+  if (passages.length === 0) {
+    return "Primary Textbook: K. Park — Park's Textbook of Preventive and Social Medicine (27th Ed, 2023) | Reference Textbook: Sunder Lal, Adarsh, Pankaj — Textbook of Community Medicine (8th Ed, 2023) (do not invent page numbers)."
+  }
+  const lines = passages.map((g, i) => {
+    const roleTag = g.role === 'primary' ? 'PRIMARY TEXTBOOK' : 'REFERENCE TEXTBOOK'
+    return `[${i + 1} · ${roleTag}] ${g.book_title} (${g.chapter}, p.${g.page_number}): ${g.content.slice(0, sliceLen).replace(/\s+/g, ' ').trim()}`
+  })
+  return `${header}\n${lines.join('\n\n')}`
+}
+
 function buildCoupledCommunityMedicinePrompt(p: any): { spec: PromptSpec; passages: RagPassage[] } {
   const topic = str(p?.topic, 260)
   const competencyCode = str(p?.competencyCode, 30)
@@ -207,8 +244,9 @@ function buildCoupledCommunityMedicinePrompt(p: any): { spec: PromptSpec; passag
     throw new Bad('Please select a Community Medicine topic and competency.')
   }
 
-  // Strictly retrieve 3 distinct textbook passages tied to topic + competency
-  const passages = retrieveTextbookPassages(topic, competencyDesc, 3)
+  // Retrieve 5 diverse passages across K. Park (Primary, up to 3) & Sunder Lal 8e (Reference, up to 2)
+  const passages = retrieveTextbookPassages(topic, competencyDesc, 5)
+  const booksSummary = summarizeDualTextbooks(passages)
   const keyPairs = randomBalancedKeyPlan(count)
   const startIdx = randomInt(SETTING_LENSES.length)
   const variedSettings = Array.from(
@@ -218,24 +256,14 @@ function buildCoupledCommunityMedicinePrompt(p: any): { spec: PromptSpec; passag
   const randomSeed = randomInt(100_000, 999_999)
 
   const system = [
-    'Expert in MBBS Community Medicine & GMER 2024 assessment.',
-    'STRICT TEXTBOOK GROUNDING: Generate coupled MCQs (Part i & ii) strictly anchored to the selected Topic, Competency, and provided Textbook Excerpts ONLY. Never introduce facts, guidelines, or unverified claims outside the textbook excerpts and competency.',
+    'Expert in MBBS Community Medicine & NMC CBME / GMER 2024 assessment.',
+    'DUAL-TEXTBOOK STRICT GROUNDING: Analyze BOTH textbooks provided below. Treat K. Park (27th Ed, 2023) as the PRIMARY authoritative textbook and Sunder Lal, Adarsh, Pankaj (8th Ed, 2023) as the corroborating REFERENCE textbook. Ground every clinical threshold, epidemiological formula, program guideline, and rationale strictly within these textbook excerpts and NMC competency modules—never introduce external facts or invent page numbers.',
     'Each scenario: realistic 45-95 word vignette at Application/Interpretation/Problem-solving level (no recall-only stems). Parts i & ii must be independent (no cueing).',
     'STRICT DISTRACTOR STANDARD: All 4 options (A-D) must be plausible, realistic Community Medicine / public health concepts of equal word length (longest <= 1.4x shortest) and parallel grammar. NEVER write absurd, punitive, or throwaway distractors (banned words: exclusively, solely, completely, purely, entirely, always, never, abolishing, suspending, penalty, all/none of the above, NOT/EXCEPT).',
     'Follow the randomized Answer Key plan and vary clinical settings cleanly. Return valid JSON only.',
   ].join(' ')
 
-  const ragBlock = passages.length > 0
-    ? `Textbook Excerpts (USE ONLY THESE REFERENCES):\n` +
-      passages
-        .map((g, i) => `[${i + 1}] ${g.book_title} (${g.chapter}, p.${g.page_number}): ${g.content.slice(0, 500).replace(/\s+/g, ' ').trim()}`)
-        .join('\n\n')
-    : 'Reference: Sunder Lal Textbook of Community Medicine 8e (do not invent page numbers).'
-
-  const defaultRef =
-    passages.length > 0
-      ? `${passages[0].book_title} (${passages[0].chapter}, p.${Array.from(new Set(passages.map((g) => g.page_number))).join(', ')})`
-      : 'Sunder Lal, Adarsh, Pankaj 8e (2023)'
+  const ragBlock = formatDualRagBlock(passages, 460)
 
   const user = [
     `Topic: ${topic}`,
@@ -247,16 +275,17 @@ function buildCoupledCommunityMedicinePrompt(p: any): { spec: PromptSpec; passag
 {
   "topic": "${topic.replace(/"/g, '\\"')}",
   "competency": "${competencyCode} — ${competencyDesc.replace(/"/g, '\\"')}",
-  "specificLearningObjectives": ["SLO 1 strictly from textbook/competency", "SLO 2 strictly from textbook/competency"],
+  "specificLearningObjectives": ["SLO 1 strictly from Park/Sunder Lal & competency", "SLO 2 strictly from Park/Sunder Lal & competency"],
   "cognitiveLevel": "Interpretation and Problem-solving",
-  "referenceTextbook": "${defaultRef.replace(/"/g, '\\"')}",
+  "primaryTextbook": "${booksSummary.primaryTextbook.replace(/"/g, '\\"')}",
+  "referenceTextbook": "${booksSummary.combinedCitation.replace(/"/g, '\\"')}",
   "scenarios": [
     {
       "number": 1,
-      "scenario": "45-95 word vignette strictly grounded in textbook facts supporting both i) and ii).",
-      "textbookCitation": "Exact chapter & page from excerpts above",
-      "part1": { "leadIn": "Positive question i)", "options": { "A": "...", "B": "...", "C": "...", "D": "..." }, "correctOption": "A", "rationale": "1 concise textbook-grounded sentence explaining why." },
-      "part2": { "leadIn": "Independent positive question ii)", "options": { "A": "...", "B": "...", "C": "...", "D": "..." }, "correctOption": "C", "rationale": "1 concise textbook-grounded sentence explaining why." }
+      "scenario": "45-95 word vignette strictly grounded in Park (Primary) & Sunder Lal (Reference) facts supporting both i) and ii).",
+      "textbookCitation": "Primary: K. Park Ch & p. | Ref: Sunder Lal Ch & p. (exact pages from excerpts above)",
+      "part1": { "leadIn": "Positive question i)", "options": { "A": "...", "B": "...", "C": "...", "D": "..." }, "correctOption": "A", "rationale": "1 concise textbook-grounded sentence citing Park / Sunder Lal." },
+      "part2": { "leadIn": "Independent positive question ii)", "options": { "A": "...", "B": "...", "C": "...", "D": "..." }, "correctOption": "C", "rationale": "1 concise textbook-grounded sentence citing Park / Sunder Lal." }
     }
   ]
 }`,
@@ -288,21 +317,16 @@ function buildSingleScenarioRevisionPrompt(
     throw new Bad('Please describe what you would like to change in this MCQ.')
   }
 
-  const passages = retrieveTextbookPassages(topic, competencyDesc, 3, userFeedback)
+  const passages = retrieveTextbookPassages(topic, competencyDesc, 5, userFeedback)
   const keyPlan = randomBalancedKeyPlan(1)
-  const ragBlock = passages.length > 0
-    ? `Textbook Excerpts (STRICT GROUNDING):\n` +
-      passages
-        .map((g, i) => `[${i + 1}] ${g.book_title} (${g.chapter}, p.${g.page_number}): ${g.content.slice(0, 500).replace(/\s+/g, ' ').trim()}`)
-        .join('\n\n')
-    : 'Reference: Sunder Lal Textbook of Community Medicine 8e.'
+  const ragBlock = formatDualRagBlock(passages, 460, 'Textbook Excerpts (STRICT DUAL-TEXTBOOK GROUNDING — K. PARK PRIMARY, SUNDER LAL REFERENCE):')
 
   return {
     spec: {
       system: [
-        'Expert in MBBS Community Medicine & GMER 2024 assessment.',
+        'Expert in MBBS Community Medicine & NMC CBME / GMER 2024 assessment.',
         'Revise or regenerate the coupled scenario MCQ strictly according to the professor/user instructions while maintaining strict alignment to the 15-Criterion Psychometric Quality Checklist.',
-        'STRICT TEXTBOOK GROUNDING: Use ONLY facts supported by the provided Textbook Excerpts, Topic, and Competency. Zero negative NOT/EXCEPT lead-ins, zero All/None options, balanced option lengths (<= 1.5x).',
+        'DUAL-TEXTBOOK STRICT GROUNDING: Analyze BOTH textbooks below. Treat K. Park (27th Ed, 2023) as PRIMARY and Sunder Lal (8th Ed, 2023) as corroborating REFERENCE. Zero negative NOT/EXCEPT lead-ins, zero All/None options, balanced option lengths (<= 1.4x).',
         'Return ONE JSON object with a "scenarios" array containing 1 revised scenario.',
       ].join(' '),
       user: [
@@ -318,9 +342,9 @@ function buildSingleScenarioRevisionPrompt(
     {
       "number": ${Number(currentScenario?.number ?? 1) || 1},
       "scenario": "Updated 45-95 word clinical vignette applying the requested changes.",
-      "textbookCitation": "Exact chapter & page from excerpts above",
-      "part1": { "leadIn": "Positive question i)", "options": { "A": "...", "B": "...", "C": "...", "D": "..." }, "correctOption": "A", "rationale": "1 concise textbook-grounded sentence." },
-      "part2": { "leadIn": "Independent positive question ii)", "options": { "A": "...", "B": "...", "C": "...", "D": "..." }, "correctOption": "C", "rationale": "1 concise textbook-grounded sentence." }
+      "textbookCitation": "Primary: K. Park Ch & p. | Ref: Sunder Lal Ch & p. (exact pages from excerpts above)",
+      "part1": { "leadIn": "Positive question i)", "options": { "A": "...", "B": "...", "C": "...", "D": "..." }, "correctOption": "A", "rationale": "1 concise textbook-grounded sentence citing Park / Sunder Lal." },
+      "part2": { "leadIn": "Independent positive question ii)", "options": { "A": "...", "B": "...", "C": "...", "D": "..." }, "correctOption": "C", "rationale": "1 concise textbook-grounded sentence citing Park / Sunder Lal." }
     }
   ]
 }`,
@@ -346,15 +370,17 @@ function buildGeminiQualityAuditPrompt(
 
   const ragNotes =
     passages.length > 0
-      ? `Reference excerpts:\n` +
-        passages.map((g, i) => `[${i + 1}] ${g.book_title} (${g.chapter}, p.${g.page_number}): ${g.content.slice(0, 260).replace(/\s+/g, ' ').trim()}`).join('\n')
+      ? `Dual-textbook excerpts (Primary = K. Park 27e, Reference = Sunder Lal 8e):\n` +
+        passages
+          .map((g, i) => `[${i + 1} · ${g.role === 'primary' ? 'PRIMARY' : 'REF'}] ${g.book_title} (${g.chapter}, p.${g.page_number}): ${g.content.slice(0, 260).replace(/\s+/g, ' ').trim()}`)
+          .join('\n')
       : ''
 
   return {
     system: [
-      'You are an MBBS Community Medicine Quality Auditor verifying coupled MCQs against the 15-Criterion Psychometric Quality Checklist and strict textbook grounding.',
-      'Check: S1-S3 (authentic realistic scenario 45-95 words strictly from textbook excerpts/competency, self-contained), C1-C3 (application/problem-solving pathway, independent parts i & ii, zero forward-feeding), L1-L3 (Cover Test pass, positive phrasing with zero NOT/EXCEPT, single construct), O1-O6 (homogeneous options A-D, plausible clinical distractors, balanced word length <=1.5x, zero absolutes/vague terms/all-of-above/buzzwords).',
-      'Test every scenario and fix any weakness directly (preserving valid answer keys and exact textbook citations). Return valid JSON only.',
+      'You are an MBBS Community Medicine Quality Auditor verifying coupled MCQs against the 15-Criterion Psychometric Quality Checklist and strict dual-textbook grounding (K. Park 27e Primary + Sunder Lal 8e Reference).',
+      'Check: S1-S3 (authentic realistic scenario 45-95 words strictly from Park/Sunder Lal excerpts & competency, self-contained), C1-C3 (application/problem-solving pathway, independent parts i & ii, zero forward-feeding), L1-L3 (Cover Test pass, positive phrasing with zero NOT/EXCEPT, single construct), O1-O6 (homogeneous options A-D, plausible clinical distractors, balanced word length <=1.4x, zero absolutes/vague terms/all-of-above/buzzwords).',
+      'Test every scenario and fix any weakness directly (preserving valid answer keys and exact Park/Sunder Lal textbook citations). Return valid JSON only.',
     ].join(' '),
     user: [
       `Draft Coupled MCQs:\n${JSON.stringify({
@@ -566,7 +592,27 @@ function resolveModuleConfig(env: Env, moduleName: 'item_analysis' | 'mcq_genera
 
 type ModelCallResult =
   | { ok: true; data: any; model: string }
-  | { ok: false; status: number; error: string; quotaExhausted?: boolean }
+  | { ok: false; status: number; error: string; quotaExhausted?: boolean; retryAfterSeconds?: number }
+
+function parseRetryAfterSeconds(headers?: Headers, message = ''): number {
+  const hdr = headers?.get('retry-after')?.trim()
+  if (hdr) {
+    const asNum = Number(hdr)
+    if (Number.isFinite(asNum) && asNum > 0) {
+      return Math.min(900, Math.max(5, Math.ceil(asNum)))
+    }
+  }
+  const m = /retry(?:\s+in|\s+after)?\s+(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds|m|min|minutes)?/i.exec(message)
+  if (m) {
+    const raw = Number(m[1])
+    const unit = (m[2] ?? 's').toLowerCase()
+    if (Number.isFinite(raw) && raw > 0) {
+      const secs = unit === 'ms' ? raw / 1000 : unit.startsWith('m') ? raw * 60 : raw
+      return Math.min(900, Math.max(5, Math.ceil(secs)))
+    }
+  }
+  return 60
+}
 
 function isGeminiQuotaError(status: number, message: string): boolean {
   if (status === 429) return true
@@ -637,11 +683,15 @@ async function invokeConfiguredModel(
       let msg = errText.slice(0, 220)
       try { msg = JSON.parse(errText)?.error?.message || msg } catch { /* ignore */ }
       const quotaExhausted = isGeminiQuotaError(r.status, msg)
+      const retryAfterSeconds = quotaExhausted ? parseRetryAfterSeconds(r.headers, msg) : undefined
       return {
         ok: false,
         status: quotaExhausted ? 429 : 502,
         quotaExhausted,
-        error: `AI error (${r.status}): ${msg}`,
+        retryAfterSeconds,
+        error: quotaExhausted
+          ? `AI rate/token limit reached. Please wait about ${retryAfterSeconds}s and retry.${msg ? ` (${msg})` : ''}`
+          : `AI error (${r.status}): ${msg}`,
       }
     }
     const data: any = await r.json()
@@ -658,6 +708,7 @@ async function invokeConfiguredModel(
   let lastStatus = 500
   let lastMessage = ''
   let sawQuotaExhausted = false
+  let suggestedRetrySeconds = 60
 
   for (const key of activeCfg.apiKeys) {
     for (const model of modelsToTry) {
@@ -704,6 +755,7 @@ async function invokeConfiguredModel(
 
       if (isGeminiQuotaError(r.status, lastMessage)) {
         sawQuotaExhausted = true
+        suggestedRetrySeconds = parseRetryAfterSeconds(r.headers, lastMessage)
         // Rotate immediately to the next configured key (if any); never retry the exhausted key.
         break
       }
@@ -725,7 +777,8 @@ async function invokeConfiguredModel(
       ok: false,
       status: 429,
       quotaExhausted: true,
-      error: `Gemini API tokens/quota are exhausted (HTTP 429). Stopped accessing Gemini immediately${lastMessage ? `: ${lastMessage}` : '.'}`,
+      retryAfterSeconds: suggestedRetrySeconds,
+      error: `AI tokens/quota temporarily exhausted across configured keys (HTTP 429). Wait ~${suggestedRetrySeconds}s for quota reset, then retry.${lastMessage ? ` Details: ${lastMessage}` : ''}`,
     }
   }
 
@@ -824,7 +877,17 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
         ? (parsed: any) => Array.isArray(parsed?.scenarios) && parsed.scenarios.length > 0 && Boolean(parsed.scenarios[0]?.scenario)
         : undefined
     const firstRes = await invokeConfiguredModel(activeCfg, env, prompt, validate, isMcqTask)
-    if (!firstRes.ok) return json({ error: firstRes.error }, firstRes.status, cors)
+    if (!firstRes.ok) {
+      return json(
+        {
+          error: firstRes.error,
+          ...(firstRes.quotaExhausted ? { quotaExhausted: true } : {}),
+          ...(typeof firstRes.retryAfterSeconds === 'number' ? { retryAfterSeconds: firstRes.retryAfterSeconds } : {}),
+        },
+        firstRes.status,
+        cors,
+      )
+    }
 
     if (task === 'regenerate_single_mcq' && Array.isArray(firstRes.data?.scenarios)) {
       let sc = firstRes.data.scenarios[0] as CoupledScenarioDraft
@@ -846,6 +909,7 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
           audit,
           retrievedPassages: retrievedPassages.map((p) => ({
             bookTitle: p.book_title,
+            role: p.role ?? (p.book_title.toLowerCase().includes('park') ? 'primary' : 'reference'),
             chapter: p.chapter,
             pageNumber: p.page_number,
             excerpt: p.content.slice(0, 320),
@@ -937,11 +1001,15 @@ export async function handleAi(req: Request, env: Env): Promise<Response> {
         audits = audits.map((a) => (a.verdict === 'APPROVED' ? a : { ...a, verdict: 'ESCALATE_TO_HUMAN' }))
       }
 
+      const dualSummary = summarizeDualTextbooks(retrievedPassages)
       return json({
         data: {
           ...currentData,
+          primaryTextbook: currentData?.primaryTextbook || dualSummary.primaryTextbook,
+          referenceTextbook: currentData?.referenceTextbook || dualSummary.combinedCitation,
           retrievedPassages: retrievedPassages.map((p) => ({
             bookTitle: p.book_title,
+            role: p.role ?? (p.book_title.toLowerCase().includes('park') ? 'primary' : 'reference'),
             chapter: p.chapter,
             pageNumber: p.page_number,
             excerpt: p.content.slice(0, 220),

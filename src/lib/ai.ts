@@ -3,7 +3,22 @@ import type { Level } from './types.ts'
 import { fmt, roundHalfUp, signed } from './format.ts'
 export { plainSummary } from './summary.ts'
 
-export class AiError extends Error {}
+export class AiError extends Error {
+  status?: number
+  quotaExhausted?: boolean
+  retryAfterSeconds?: number
+
+  constructor(
+    message: string,
+    opts?: { status?: number; quotaExhausted?: boolean; retryAfterSeconds?: number },
+  ) {
+    super(message)
+    this.name = 'AiError'
+    this.status = opts?.status
+    this.quotaExhausted = opts?.quotaExhausted
+    this.retryAfterSeconds = opts?.retryAfterSeconds
+  }
+}
 
 export interface ModuleAiStatus {
   configured: boolean
@@ -153,9 +168,15 @@ async function postAi<T>(endpoint: string, task: 'revise' | 'generate_mcq', payl
       continue
     }
     if (r.status === 404 && !j?.error) {
-      throw new AiError('AI API endpoint (/api/ai) returned HTTP 404. Ensure Netlify Functions or `npm run dev` is active.')
+      throw new AiError('AI API endpoint (/api/ai) returned HTTP 404. Ensure Netlify Functions or `npm run dev` is active.', {
+        status: 404,
+      })
     }
-    throw new AiError(j?.error || `AI request failed (${r.status}).`)
+    throw new AiError(j?.error || `AI request failed (${r.status}).`, {
+      status: r.status,
+      quotaExhausted: Boolean(j?.quotaExhausted || r.status === 429),
+      retryAfterSeconds: typeof j?.retryAfterSeconds === 'number' ? j.retryAfterSeconds : undefined,
+    })
   }
   throw new AiError(lastError)
 }
